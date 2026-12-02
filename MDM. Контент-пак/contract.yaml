@@ -1,0 +1,50 @@
+# Домен: Договор
+entity:
+  code: contract
+  name: Договор
+  kind: flat
+  key_prefix: CT
+  description: >
+    Договор с контрагентом. Долгоживущая сущность, на которую ссылаются документы
+    (накладные, заказы) — master data, а не документ (ADR-015).
+  match_keys: [number, counterparty_ref]
+  attributes:
+    - code: number
+      name: Номер договора
+      data_type: string
+      required: true
+      match_key: true
+    - code: counterparty_ref
+      name: Контрагент (клиент)
+      data_type: ref
+      ref_targets: [client]     # ссылка на роль, а не на юрлицо напрямую:
+                                # договор заключается с субъектом в роли клиента
+      required: true
+      match_key: true
+    - code: signed_date
+      name: Дата заключения
+      data_type: date
+      required: false
+    - code: valid_from
+      name: Действует с
+      data_type: date
+      required: true
+    - code: valid_to
+      name: Действует по
+      data_type: date
+      required: false
+    - code: currency
+      name: Валюта
+      data_type: enum
+      required: false
+      enum_options: [RUB, USD, EUR, CNY]
+      default: RUB
+    - code: status
+      name: Статус
+      data_type: enum
+      required: true
+      enum_options: [draft, active, suspended, terminated]
+      default: draft
+  constraints:
+    - {type: unique_together, fields: [number, counterparty_ref],
+       message: Договор с таким номером у этого контрагента уже существует}

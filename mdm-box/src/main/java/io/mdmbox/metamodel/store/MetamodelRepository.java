@@ -1,0 +1,128 @@
+package io.mdmbox.metamodel.store;
+
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.List;
+import java.util.Optional;
+
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.stereotype.Repository;
+
+/**
+ * Доступ к метамодели (ADR-016): фиксированные реляционные таблицы
+ * entity / entity_version / attribute / shared_type.
+ */
+@Repository
+public class MetamodelRepository {
+
+    public record EntityRow(long id, String code, String name, String kind,
+                            String keyPrefix, String status) {}
+
+    public record VersionRow(long id, long entityId, int version, String status) {}
+
+    public record AttributeRow(long id, String code, String name, String dataType,
+                               boolean required, boolean matchKey, boolean uniquePerEntity,
+                               boolean personalData, String refTargets, String enumOptions,
+                               String composedType, String validation, boolean deprecated) {}
+
+    private static final RowMapper<EntityRow> ENTITY_MAPPER = (rs, n) -> new EntityRow(
+            rs.getLong("id"), rs.getString("code"), rs.getString("name"),
+            rs.getString("kind"), rs.getString("key_prefix"), rs.getString("status"));
+
+    private static final RowMapper<VersionRow> VERSION_MAPPER = (rs, n) -> new VersionRow(
+            rs.getLong("id"), rs.getLong("entity_id"), rs.getInt("version"), rs.getString("status"));
+
+    private static final RowMapper<AttributeRow> ATTRIBUTE_MAPPER = (rs, n) -> new AttributeRow(
+            rs.getLong("id"), rs.getString("code"), rs.getString("name"),
+            rs.getString("data_type"), rs.getBoolean("required"), rs.getBoolean("match_key"),
+            rs.getBoolean("unique_per_entity"), rs.getBoolean("personal_data"),
+            rs.getString("ref_targets"), rs.getString("enum_options"),
+            rs.getString("composed_type"), rs.getString("validation"), rs.getBoolean("deprecated"));
+
+    private final JdbcTemplate jdbc;
+
+    public MetamodelRepository(JdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    public long insertEntity(String code, String name, String kind, String keyPrefix) {
+        Long id = jdbc.queryForObject(
+                "INSERT INTO entity (code, name, kind, key_prefix) VALUES (?, ?, ?, ?) RETURNING id",
+                Long.class, code, name, kind, keyPrefix);
+        return id;
+    }
+
+    public Optional<EntityRow> findEntityByCode(String code) {
+        List<EntityRow> rows = jdbc.query(
+                "SELECT * FROM entity WHERE code = ?", ENTITY_MAPPER, code);
+        return rows.stream().findFirst();
+    }
+
+    public List<EntityRow> listEntities() {
+        return jdbc.query("SELECT * FROM entity ORDER BY code", ENTITY_MAPPER);
+    }
+
+    /** Новая draft-версия = max(version) + 1. Атрибуты не копируем — состав новой
+     *  версии собирается явно (addAttribute), чтобы сужающие изменения (ADR-016)
+     *  не протекали незаметно. */
+    public long createDraftVersion(long entityId) {
+        Long id = jdbc.queryForObject(
+                """
+                INSERT INTO entity_version (entity_id, version)
+                SELECT ?, COALESCE(MAX(version), 0) + 1
+                FROM entity_version WHERE entity_id = ?
+                RETURNING id
+                """,
+                Long.class, entityId, entityId);
+        return id;
+    }
+
+    public Optional<VersionRow> findDraft(long entityId) {
+        List<VersionRow> rows = jdbc.query(
+                "SELECT * FROM entity_version WHERE entity_id = ? AND status = 'draft'",
+                VERSION_MAPPER, entityId);
+        return rows.stream().findFirst();
+    }
+
+    public Optional<VersionRow> findPublished(long entityId) {
+        List<VersionRow> rows = jdbc.query(
+                "SELECT * FROM entity_version WHERE entity_id = ? AND status = 'published'",
+                VERSION_MAPPER, entityId);
+        return rows.stream().findFirst();
+    }
+
+    public void markPublished(long versionId) {
+        jdbc.update(
+                "UPDATE entity_version SET status = 'published', published_at = now() WHERE id = ?",
+                versionId);
+    }
+
+    public void markSuperseded(long versionId) {
+        jdbc.update("UPDATE entity_version SET status = 'superseded' WHERE id = ?", versionId);
+    }
+
+    public long insertAttribute(long entityVersionId, String code, String name, String dataType,
+                                boolean required, boolean matchKey, boolean uniquePerEntity,
+                                boolean personalData, String refTargets, String enumOptions,
+                                String composedType, String validation) {
+        Long id = jdbc.queryForObject(
+                """
+                INSERT INTO attribute (entity_version_id, code, name, data_type, required,
+                                       match_key, unique_per_entity, personal_data,
+                                       ref_targets, enum_options, composed_type, validation)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?, ?::jsonb)
+                RETURNING id
+                """,
+                Long.class, entityVersionId, code, name, dataType, required,
+                matchKey, uniquePerEntity, personalData, refTargets, enumOptions,
+                composedType, validation);
+        return id;
+    }
+
+    public List<AttributeRow> attributesOf(long entityVersionId) {
+        return jdbc.query(
+                "SELECT * FROM attribute WHERE entity_version_id = ? ORDER BY code",
+                ATTRIBUTE_MAPPER, entityVersionId);
+    }
+}

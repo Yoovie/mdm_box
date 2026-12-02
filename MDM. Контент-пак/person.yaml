@@ -1,0 +1,53 @@
+# Домен: Физлицо
+entity:
+  code: person
+  name: Физлицо
+  kind: flat
+  key_prefix: PE
+  description: Физическое лицо. Персональные данные — помечены для маскирования и модели прав (ADR-023).
+  match_keys: [inn]
+  attributes:
+    - code: last_name
+      name: Фамилия
+      data_type: string
+      required: true
+    - code: first_name
+      name: Имя
+      data_type: string
+      required: true
+    - code: middle_name
+      name: Отчество
+      data_type: string
+      required: false
+    - code: birth_date
+      name: Дата рождения
+      data_type: date
+      required: false
+      personal_data: true
+    - code: gender
+      name: Пол
+      data_type: enum
+      required: false
+      enum_options: [male, female]
+    - code: inn
+      name: ИНН
+      data_type: string
+      required: false
+      match_key: true
+      personal_data: true
+      validation:
+        - {type: regex, pattern: '^\d{12}$', message: ИНН физлица — 12 цифр}
+        - {type: checksum, algorithm: inn12}
+    - code: snils
+      name: СНИЛС
+      data_type: string
+      required: false
+      personal_data: true
+      validation:
+        - {type: regex, pattern: '^\d{11}$'}
+    - code: contact
+      name: Контакт
+      data_type: composed
+      composed_type: contact
+      required: false
+      personal_data: true

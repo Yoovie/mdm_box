@@ -1,0 +1,20 @@
+# Переиспользуемые составные типы (ADR-027: правильный путь = путь наименьшего сопротивления)
+shared_types:
+  - code: address
+    name: Адрес
+    fields:
+      - {code: country,     name: Страна,        data_type: string, required: true}
+      - {code: postal_code, name: Индекс,        data_type: string, required: false}
+      - {code: region,      name: Регион,        data_type: string, required: false}
+      - {code: city,        name: Город,         data_type: string, required: true}
+      - {code: street,      name: Улица,         data_type: string, required: false}
+      - {code: house,       name: Дом/строение,  data_type: string, required: false}
+      - {code: raw,         name: Адрес строкой, data_type: string, required: false}
+
+  - code: contact
+    name: Контакт
+    fields:
+      - {code: phone, name: Телефон, data_type: string, required: false,
+         validation: [{type: regex, pattern: '^\+?\d[\d\s\-\(\)]{9,14}$'}]}
+      - {code: email, name: Email,   data_type: string, required: false,
+         validation: [{type: regex, pattern: '^[^@\s]+@[^@\s]+\.[^@\s]+$'}]}

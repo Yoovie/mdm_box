@@ -1,0 +1,56 @@
+# Домен: Товар
+entity:
+  code: product
+  name: Товар
+  kind: hierarchical        # товарная категория — дерево над записями (ADR-024, итерация 2)
+  key_prefix: PR
+  description: Номенклатурная позиция. Категория — иерархия над справочником.
+  match_keys: [sku, gtin]
+  attributes:
+    - code: sku
+      name: Артикул (SKU)
+      data_type: string
+      required: true
+      match_key: true
+      unique_per_entity: true
+    - code: gtin
+      name: Штрихкод (GTIN/EAN-13)
+      data_type: string
+      required: false
+      match_key: true
+      validation:
+        - {type: regex, pattern: '^\d{8,14}$'}
+        - {type: checksum, algorithm: gtin}
+    - code: name
+      name: Наименование
+      data_type: string
+      required: true
+    - code: description
+      name: Описание
+      data_type: string
+      required: false
+    - code: brand
+      name: Бренд
+      data_type: string
+      required: false
+    - code: unit
+      name: Единица измерения
+      data_type: enum         # при подключении ОКЕИ как классификатора — сменить на ref
+      required: true
+      enum_options: [pcs, kg, g, l, ml, m, pack, box]
+      default: pcs
+    - code: vat_rate
+      name: Ставка НДС, %
+      data_type: enum
+      required: false
+      enum_options: ["0", "10", "20", "none"]
+    - code: weight_kg
+      name: Вес, кг
+      data_type: decimal
+      required: false
+    - code: status
+      name: Статус
+      data_type: enum
+      required: true
+      enum_options: [active, discontinued]
+      default: active

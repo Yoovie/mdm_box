@@ -1,0 +1,55 @@
+# Домен: Торговая точка
+entity:
+  code: outlet
+  name: Торговая точка
+  kind: flat
+  key_prefix: OT
+  description: >
+    Точка продаж. Ядро — только общая истина (адрес, гео, формат, статус).
+    Канальные данные («менеджер», «сегмент» и пр.) — профильными объектами-расширениями
+    со своими издателями (ADR-009), не в этом домене.
+  match_keys: [code]
+  attributes:
+    - code: code
+      name: Код точки
+      data_type: string
+      required: true
+      match_key: true
+      unique_per_entity: true
+    - code: name
+      name: Название
+      data_type: string
+      required: true
+    - code: address
+      name: Адрес
+      data_type: composed
+      composed_type: address
+      required: true
+    - code: geo_lat
+      name: Широта
+      data_type: decimal
+      required: false
+    - code: geo_lon
+      name: Долгота
+      data_type: decimal
+      required: false
+    - code: format
+      name: Формат
+      data_type: enum
+      required: false
+      enum_options: [supermarket, convenience, kiosk, counter, online_darkstore]
+    - code: opened_date
+      name: Дата открытия
+      data_type: date
+      required: false
+    - code: closed_date
+      name: Дата закрытия
+      data_type: date
+      required: false
+    - code: status
+      name: Статус
+      data_type: enum
+      required: true
+      enum_options: [planned, active, suspended, closed]
+      default: active
+      # пример будущей версии: status=planned — товар/точка «с 1 марта» (ADR-006)

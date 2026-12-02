@@ -1,0 +1,205 @@
+package io.mdmbox.records.store;
+
+import java.util.List;
+import java.util.Optional;
+
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.stereotype.Repository;
+
+/**
+ * Доступ к записям и их версиям (ADR-003/016/017).
+ * Чтение идёт по партициям через entity_id — секционирование прозрачно.
+ */
+@Repository
+public class RecordRepository {
+
+    public record RecordRow(long id, long entityId, String goldenKey, String status,
+                            Long currentVersionId) {}
+
+    public record VersionRow(long id, long recordId, long entityVersionId, int version,
+                             String value, String validFrom, String validTo) {}
+
+    public record ActivationRow(long id, long entityId, long recordId, String entityCode,
+                                String goldenKey, int version, int entityVersion, String value,
+                                String sourceSystem, String correlationId) {}
+
+    private static final RowMapper<RecordRow> RECORD_MAPPER = (rs, n) -> new RecordRow(
+            rs.getLong("id"), rs.getLong("entity_id"), rs.getString("golden_key"),
+            rs.getString("status"), rs.getObject("current_version_id", Long.class));
+
+    private static final RowMapper<VersionRow> VERSION_MAPPER = (rs, n) -> new VersionRow(
+            rs.getLong("id"), rs.getLong("record_id"), rs.getLong("entity_version_id"),
+            rs.getInt("version"), rs.getString("value"),
+            rs.getString("valid_from"), rs.getString("valid_to"));
+
+    private final JdbcTemplate jdbc;
+
+    public RecordRepository(JdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    public long nextGoldenSeq(long entityId) {
+        Long seq = jdbc.queryForObject(
+                "SELECT nextval('golden_seq_" + entityId + "')", Long.class);
+        return seq;
+    }
+
+    public long insertRecord(long entityId, String goldenKey) {
+        Long id = jdbc.queryForObject(
+                "INSERT INTO record (entity_id, golden_key) VALUES (?, ?) RETURNING id",
+                Long.class, entityId, goldenKey);
+        return id;
+    }
+
+    public long insertVersion(long entityId, long recordId, long entityVersionId,
+                              int version, String valueJson, String author, String changeReason,
+                              String validFrom, String sourceSystem, String correlationId) {
+        Long id = jdbc.queryForObject(
+                """
+                INSERT INTO record_version (entity_id, record_id, entity_version_id,
+                                            version, value, author, change_reason, valid_from,
+                                            source_system, correlation_id)
+                VALUES (?, ?, ?, ?, ?::jsonb, ?, ?, COALESCE(?::timestamptz, now()), ?, ?)
+                RETURNING id
+                """,
+                Long.class, entityId, recordId, entityVersionId, version, valueJson,
+                author, changeReason, validFrom, sourceSystem, correlationId);
+        return id;
+    }
+
+    public void updateCurrentVersion(long entityId, long recordId, long versionId) {
+        jdbc.update(
+                "UPDATE record SET current_version_id = ?, updated_at = now() WHERE id = ? AND entity_id = ?",
+                versionId, recordId, entityId);
+    }
+
+    public void closeVersion(long entityId, long versionId, String validTo) {
+        jdbc.update(
+                """
+                UPDATE record_version
+                SET valid_to = COALESCE(?::timestamptz, now())
+                WHERE id = ? AND entity_id = ?
+                """,
+                validTo, versionId, entityId);
+    }
+
+    public Optional<VersionRow> findVersion(long entityId, long recordId, int version) {
+        List<VersionRow> rows = jdbc.query(
+                """
+                SELECT * FROM record_version
+                WHERE entity_id = ? AND record_id = ? AND version = ?
+                """,
+                VERSION_MAPPER, entityId, recordId, version);
+        return rows.stream().findFirst();
+    }
+
+    public void deleteVersion(long entityId, long versionId) {
+        jdbc.update("DELETE FROM record_version WHERE id = ? AND entity_id = ?", versionId, entityId);
+    }
+
+    public void reopenVersion(long entityId, long versionId) {
+        jdbc.update(
+                "UPDATE record_version SET valid_to = 'infinity' WHERE id = ? AND entity_id = ?",
+                versionId, entityId);
+    }
+
+    public boolean hasPendingVersion(long entityId, long recordId, int currentVersion) {
+        Boolean result = jdbc.queryForObject(
+                """
+                SELECT EXISTS (
+                    SELECT 1 FROM record_version
+                    WHERE entity_id = ? AND record_id = ? AND version > ?
+                )
+                """,
+                Boolean.class, entityId, recordId, currentVersion);
+        return Boolean.TRUE.equals(result);
+    }
+
+    public boolean validFromBeforeVersion(long entityId, long versionId, String validFrom) {
+        Boolean result = jdbc.queryForObject(
+                """
+                SELECT ?::timestamptz < valid_from FROM record_version
+                WHERE id = ? AND entity_id = ?
+                """,
+                Boolean.class, validFrom, versionId, entityId);
+        return Boolean.TRUE.equals(result);
+    }
+
+    public List<ActivationRow> findDueVersionsForActivation(int limit) {
+        return jdbc.query(
+                """
+                SELECT rv.id, rv.entity_id, rv.record_id, e.code AS entity_code,
+                       r.golden_key, rv.version, ev.version AS entity_version,
+                       rv.value, rv.source_system, rv.correlation_id
+                FROM record r
+                JOIN record_version current
+                  ON current.id = r.current_version_id AND current.entity_id = r.entity_id
+                JOIN record_version rv
+                  ON rv.record_id = r.id AND rv.entity_id = r.entity_id
+                 AND rv.version > current.version
+                JOIN entity e ON e.id = r.entity_id
+                JOIN entity_version ev ON ev.id = rv.entity_version_id
+                WHERE r.status = 'active' AND rv.valid_from <= now()
+                ORDER BY r.entity_id, r.id, rv.version
+                LIMIT ?
+                FOR UPDATE OF r SKIP LOCKED
+                """,
+                (rs, n) -> new ActivationRow(
+                        rs.getLong("id"), rs.getLong("entity_id"), rs.getLong("record_id"),
+                        rs.getString("entity_code"), rs.getString("golden_key"),
+                        rs.getInt("version"), rs.getInt("entity_version"), rs.getString("value"),
+                        rs.getString("source_system"), rs.getString("correlation_id")),
+                limit);
+    }
+
+    public Optional<RecordRow> findByGoldenKey(long entityId, String goldenKey) {
+        List<RecordRow> rows = jdbc.query(
+                "SELECT * FROM record WHERE entity_id = ? AND golden_key = ?",
+                RECORD_MAPPER, entityId, goldenKey);
+        return rows.stream().findFirst();
+    }
+
+    public Optional<RecordRow> findByGoldenKeyForUpdate(long entityId, String goldenKey) {
+        List<RecordRow> rows = jdbc.query(
+                "SELECT * FROM record WHERE entity_id = ? AND golden_key = ? FOR UPDATE",
+                RECORD_MAPPER, entityId, goldenKey);
+        return rows.stream().findFirst();
+    }
+
+    /** Точное совпадение по match-ключу среди текущих версий (MVP-матчинг). */
+    public List<String> findGoldenKeysByMatch(long entityId, String attributeCode, String value) {
+        return jdbc.queryForList(
+                """
+                SELECT r.golden_key
+                FROM record r
+                JOIN record_version rv ON rv.id = r.current_version_id
+                WHERE r.entity_id = ? AND rv.value->>? = ?
+                """,
+                String.class, entityId, attributeCode, value);
+    }
+
+    public Optional<VersionRow> findCurrentVersion(RecordRow record) {
+        if (record.currentVersionId() == null) {
+            return Optional.empty();
+        }
+        List<VersionRow> rows = jdbc.query(
+                "SELECT * FROM record_version WHERE id = ? AND entity_id = ?",
+                VERSION_MAPPER, record.currentVersionId(), record.entityId());
+        return rows.stream().findFirst();
+    }
+
+    /** As-of чтение (ADR-006): версия, действовавшая на момент времени. */
+    public Optional<VersionRow> findVersionAsOf(RecordRow record, String asOfTimestamp) {
+        List<VersionRow> rows = jdbc.query(
+                """
+                SELECT * FROM record_version
+                WHERE record_id = ? AND entity_id = ?
+                  AND valid_from <= ?::timestamptz AND valid_to > ?::timestamptz
+                ORDER BY version DESC
+                LIMIT 1
+                """,
+                VERSION_MAPPER, record.id(), record.entityId(), asOfTimestamp, asOfTimestamp);
+        return rows.stream().findFirst();
+    }
+}

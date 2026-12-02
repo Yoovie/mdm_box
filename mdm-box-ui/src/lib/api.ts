@@ -1,0 +1,150 @@
+const API_BASE = import.meta.env.DEV ? 'http://localhost:8080' : ''
+
+export class ApiError extends Error {
+  public status: number
+  constructor(message: string, status: number) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(`${API_BASE}${path}`, init)
+  if (!response.ok) {
+    const text = await response.text()
+    let message = text
+    try {
+      const body = JSON.parse(text) as { message?: string; error?: string; detail?: string }
+      message = body.message || body.detail || body.error || text
+    } catch { /* текст ошибки уже получен */ }
+    throw new ApiError(message || `HTTP ${response.status}`, response.status)
+  }
+  if (response.status === 204) return undefined as T
+  return response.json() as Promise<T>
+}
+
+function json(method: string, body: unknown): RequestInit {
+  return { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+}
+
+export interface Entity {
+  id: number
+  code: string
+  name: string
+  kind: string
+  keyPrefix: string
+  status: string
+}
+export interface Attribute {
+  id: number
+  code: string
+  name: string
+  dataType: string
+  required: boolean
+  matchKey: boolean
+  uniquePerEntity: boolean
+  validation: string | null
+}
+export interface EntityVersion {
+  version: number
+  attributes: Attribute[]
+}
+export interface EntityDescription {
+  entity: Entity
+  published: EntityVersion | null
+  draft: EntityVersion | null
+}
+export interface RecordData {
+  golden_key: string
+  record_status: string
+  version: number
+  entity_version_id: number
+  valid_from: string
+  valid_to: string
+  attributes: Record<string, unknown>
+}
+export interface CreateResult {
+  result: 'OK_NEW' | 'OK_EXISTING' | 'REJECTED'
+  golden_key: string | null
+  errors: string[] | null
+}
+export interface UpdateResult { golden_key: string; version: number; entity_version: number }
+export interface CsvRow {
+  row: number
+  source_request_id: string
+  result: 'OK_NEW' | 'OK_EXISTING' | 'REJECTED' | 'ERROR'
+  golden_key: string | null
+  errors: string[] | null
+}
+export interface CsvReport {
+  file: string
+  total: number
+  succeeded: number
+  rejected: number
+  failed: number
+  rows: CsvRow[]
+}
+export interface OutboxEvent {
+  message_id: string
+  event_type: string
+  entity_type: string
+  entity_key: string
+  entity_version: number
+  source_system: string | null
+  correlation_id: string | null
+  schema_version: number
+  payload: Record<string, unknown>
+  occurred_at: string
+  published_at: string | null
+}
+export interface AttributeInput {
+  code: string
+  name: string
+  data_type: string
+  required: boolean
+  match_key: boolean
+  unique_per_entity: boolean
+  personal_data: boolean
+  ref_targets: string[] | null
+  enum_options: string[] | null
+  composed_type: string | null
+  validation: { regex: string } | null
+}
+export interface UpdateInput {
+  expected_version: number
+  source_system: string
+  correlation_id: string
+  author: string
+  change_reason: string
+  valid_from?: string
+  attributes: Record<string, unknown>
+}
+
+export const api = {
+  entities: () => request<Entity[]>('/api/metamodel/entities'),
+  entity: (code: string) => request<EntityDescription>(`/api/metamodel/entities/${encodeURIComponent(code)}`),
+  createEntity: (body: { code: string; name: string; kind: string; key_prefix: string }) =>
+    request<{ id: number; code: string }>('/api/metamodel/entities', json('POST', body)),
+  createDraft: (code: string) => request<{ version: number }>(`/api/metamodel/entities/${code}/draft`, json('POST', {})),
+  addAttribute: (code: string, body: AttributeInput) =>
+    request<{ added: string }>(`/api/metamodel/entities/${code}/attributes`, json('POST', body)),
+  publish: (code: string) => request<{ published_version: number }>(`/api/metamodel/entities/${code}/publish`, json('POST', {})),
+  record: (entity: string, key: string, asOf?: string) => request<RecordData>(
+    `/api/records/${encodeURIComponent(entity)}/${encodeURIComponent(key)}${asOf ? `?asOf=${encodeURIComponent(asOf)}` : ''}`),
+  createRequest: (body: { source_system: string; source_request_id: string; entity_code: string; attributes: Record<string, unknown> }) =>
+    request<CreateResult>('/api/records/create-request', json('POST', body)),
+  updateRecord: (entity: string, key: string, body: UpdateInput) =>
+    request<UpdateResult>(`/api/records/${encodeURIComponent(entity)}/${encodeURIComponent(key)}`, json('PUT', body)),
+  cancelVersion: (entity: string, key: string, version: number) => request<void>(
+    `/api/records/${encodeURIComponent(entity)}/${encodeURIComponent(key)}/versions/${version}`, { method: 'DELETE' }),
+  importCsv: (file: File, sourceSystem: string, entityCode: string) => {
+    const form = new FormData()
+    form.append('file', file)
+    form.append('source_system', sourceSystem)
+    form.append('entity_code', entityCode)
+    return request<CsvReport>('/api/records/import/csv', { method: 'POST', body: form })
+  },
+  outbox: (entity: string, limit: number) => request<OutboxEvent[]>(
+    `/api/outbox?limit=${limit}${entity ? `&entity=${encodeURIComponent(entity)}` : ''}`),
+}

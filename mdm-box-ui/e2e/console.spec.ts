@@ -1,0 +1,177 @@
+import { expect, test } from '@playwright/test'
+
+const localDateTime = (date: Date) => {
+  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
+  return local.toISOString().slice(0, 16)
+}
+
+test('полный сценарий MDM на живом бэкенде', async ({ page }, testInfo) => {
+  const consoleErrors: string[] = []
+  const pageErrors: string[] = []
+  const notFound: string[] = []
+  const failedRequests: string[] = []
+  const httpErrors: string[] = []
+  page.on('console', message => {
+    if (message.type() === 'error') consoleErrors.push(`${message.text()} @ ${message.location().url}`)
+  })
+  page.on('pageerror', error => pageErrors.push(error.message))
+  page.on('response', response => {
+    if (response.status() === 404) notFound.push(response.url())
+    if (response.status() >= 400) httpErrors.push(`${response.status()} ${response.request().method()} ${response.url()}`)
+  })
+  page.on('requestfailed', request => failedRequests.push(`${request.method()} ${request.url()}: ${request.failure()?.errorText}`))
+
+  const runId = Date.now().toString()
+  const entityCode = `ui_vendor_${runId}`
+  const sourceSystem = 'e2e-ui'
+  const requestId = `e2e-create-${runId}`
+  const attributes = { external_id: 'E2E001', display_name: 'Исходное наименование' }
+
+  await page.goto('/metamodel')
+  await expect(page.getByRole('heading', { name: 'Метамодель', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Новая сущность' }).click()
+  await page.getByLabel('Код', { exact: true }).fill(entityCode)
+  await page.getByLabel('Название', { exact: true }).fill('Поставщик E2E')
+  await page.getByLabel('Префикс ключа').fill('UE')
+  await page.getByRole('button', { name: 'Создать', exact: true }).click()
+  await expect(page.getByText(`Сущность ${entityCode} создана`)).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Добавить атрибут в draft v1' })).toBeVisible()
+
+  await page.getByLabel('Код', { exact: true }).fill('external_id')
+  await page.getByLabel('Название', { exact: true }).fill('Внешний идентификатор')
+  await page.getByLabel('Regex (необязательно)').fill('^[A-Z0-9]{6}$')
+  await page.getByLabel('Required', { exact: true }).check()
+  await page.getByLabel('Match key', { exact: true }).check()
+  await page.getByLabel('Unique per entity', { exact: true }).check()
+  await page.getByRole('button', { name: 'Добавить атрибут', exact: true }).click()
+  await expect(page.getByText('Атрибут добавлен в draft')).toBeVisible()
+  await expect(page.getByText('external_id', { exact: true }).first()).toBeVisible()
+
+  await page.getByLabel('Код', { exact: true }).fill('display_name')
+  await page.getByLabel('Название', { exact: true }).fill('Наименование')
+  await page.getByLabel('Required', { exact: true }).check()
+  await page.getByRole('button', { name: 'Добавить атрибут', exact: true }).click()
+  await expect(page.getByText('display_name', { exact: true }).first()).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('metamodel-draft.png'), fullPage: true })
+
+  await page.getByRole('button', { name: 'Опубликовать', exact: true }).click()
+  await expect(page.getByText('Опубликована версия 1')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Опубликовать', exact: true })).toBeDisabled()
+  await expect(page.getByText('Публикация недоступна: нет draft-версии.')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Создать draft', exact: true })).toBeEnabled()
+
+  await page.getByRole('link', { name: 'Create-request', exact: true }).click()
+  await page.getByLabel('Source system', { exact: true }).fill(sourceSystem)
+  await page.getByLabel('Source request ID').fill(requestId)
+  await page.getByLabel('Сущность', { exact: true }).selectOption(entityCode)
+  await page.getByLabel('Attributes JSON', { exact: true }).fill(JSON.stringify(attributes, null, 2))
+  await page.getByRole('button', { name: 'Выполнить create-request' }).click()
+  await expect(page.getByText('OK_NEW', { exact: true })).toBeVisible()
+  const goldenKey = (await page.locator('.font-mono.text-lg').innerText()).trim()
+  expect(goldenKey).toMatch(/^UE-\d{6}$/)
+
+  await page.getByRole('button', { name: 'Выполнить create-request' }).click()
+  await expect(page.getByText('OK_NEW', { exact: true })).toBeVisible()
+  await expect(page.locator('.font-mono.text-lg')).toHaveText(goldenKey)
+  await page.getByRole('button', { name: 'Новый request ID' }).click()
+  await page.getByRole('button', { name: 'Выполнить create-request' }).click()
+  await expect(page.getByText('OK_EXISTING', { exact: true })).toBeVisible()
+  await expect(page.locator('.font-mono.text-lg')).toHaveText(goldenKey)
+  await page.getByRole('button', { name: 'Новый request ID' }).click()
+  await page.getByLabel('Attributes JSON', { exact: true }).fill(JSON.stringify({ external_id: 'bad', display_name: '' }, null, 2))
+  await page.getByRole('button', { name: 'Выполнить create-request' }).click()
+  await expect(page.getByText('REJECTED', { exact: true })).toBeVisible()
+  await expect(page.getByText('Ошибки валидации')).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('create-rejected.png'), fullPage: true })
+
+  await page.getByRole('link', { name: 'Записи', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Записи', exact: true })).toBeVisible()
+  await page.getByLabel('Сущность', { exact: true }).selectOption(entityCode)
+  await page.getByLabel('Golden key', { exact: true }).fill(goldenKey)
+  await expect(page.getByLabel('Сущность', { exact: true })).toHaveValue(entityCode)
+  await page.getByRole('button', { name: 'Найти', exact: true }).click()
+  await expect(page.getByRole('heading', { name: goldenKey, exact: true })).toBeVisible()
+  await expect(page.getByText('Исходное наименование', { exact: true })).toBeVisible()
+  await expect(page.getByText('expected_version = 1', { exact: true })).toBeVisible()
+
+  attributes.display_name = 'Актуальное наименование'
+  await page.getByLabel('Attributes JSON', { exact: true }).fill(JSON.stringify(attributes, null, 2))
+  await page.getByLabel('Причина изменения').fill('Актуализация наименования')
+  await page.getByRole('button', { name: 'Сохранить новую версию' }).click()
+  await expect(page.getByText('Сохранена версия 2')).toBeVisible()
+  await expect(page.getByText('expected_version = 2', { exact: true })).toBeVisible()
+  await expect(page.getByText('Актуальное наименование', { exact: true })).toBeVisible()
+
+  const future = new Date(Date.now() + 24 * 60 * 60 * 1000)
+  const afterFuture = new Date(Date.now() + 48 * 60 * 60 * 1000)
+  attributes.display_name = 'Будущее наименование'
+  await page.getByLabel('Attributes JSON', { exact: true }).fill(JSON.stringify(attributes, null, 2))
+  await page.getByLabel('valid_from (необязательно)').fill(localDateTime(future))
+  await page.getByLabel('Причина изменения').fill('Запланированное изменение')
+  await page.getByRole('button', { name: 'Сохранить новую версию' }).click()
+  await expect(page.getByText('Сохранена версия 3')).toBeVisible()
+  await expect(page.getByText('expected_version = 2', { exact: true })).toBeVisible()
+  await expect(page.getByText('будущая', { exact: true })).toBeVisible()
+
+  await page.getByRole('button', { name: 'На момент', exact: true }).click()
+  await expect(page.getByText('Выберите дату и время для чтения записи')).toBeVisible()
+  await page.getByLabel('Дата и время', { exact: true }).fill(localDateTime(afterFuture))
+  await expect(page.getByText('Будущее наименование', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Текущая', exact: true }).click()
+  await page.getByRole('button', { name: 'Сохранить новую версию' }).click()
+  await expect(page.getByText('Конфликт версии (409).')).toBeVisible()
+  await expect(page.getByText('Конфликт: есть запланированная версия; сначала дождитесь активации или отмените её')).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('record-pending-conflict.png'), fullPage: true })
+
+  await page.getByRole('button', { name: 'Отменить будущую версию' }).click()
+  await expect(page.getByText('Запланированная версия 3 отменена')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Отменить будущую версию' })).toHaveCount(0)
+  attributes.display_name = 'Срочное наименование'
+  await page.getByLabel('Attributes JSON', { exact: true }).fill(JSON.stringify(attributes, null, 2))
+  await page.getByLabel('Причина изменения').fill('Срочное изменение после отмены')
+  await page.getByRole('button', { name: 'Сохранить новую версию' }).click()
+  await expect(page.getByText('Сохранена версия 3')).toBeVisible()
+  await expect(page.getByText('Срочное наименование', { exact: true })).toBeVisible()
+
+  await page.getByRole('link', { name: 'Импорт CSV', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Импорт CSV', exact: true })).toBeVisible()
+  await page.getByLabel('Сущность', { exact: true }).selectOption(entityCode)
+  await page.getByLabel('Source system', { exact: true }).fill('e2e-csv')
+  await page.getByLabel('CSV-файл').setInputFiles({
+    name: 'vendors.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from('external_id,display_name\nIMP001,Импортированный поставщик\nbad,Некорректный идентификатор\n', 'utf8'),
+  })
+  await page.getByRole('button', { name: 'Импортировать', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'REJECTED-строки' })).toBeVisible()
+  await expect(page.getByText('Всего строк').locator('..').getByText('2', { exact: true })).toBeVisible()
+  await expect(page.getByText('Создано', { exact: true }).locator('..').getByText('1', { exact: true })).toBeVisible()
+  await expect(page.getByText('Отклонено', { exact: true }).locator('..').getByText('1', { exact: true })).toBeVisible()
+  await expect(page.getByText('bad,', { exact: false })).toHaveCount(0)
+  await expect(page.getByRole('cell', { name: '2', exact: true })).toBeVisible()
+  await expect(page.locator('tbody').getByText(/external_id/)).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('csv-report.png'), fullPage: true })
+
+  await page.getByRole('link', { name: 'Outbox', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Outbox', exact: true })).toBeVisible()
+  await page.getByLabel('Сущность', { exact: true }).selectOption(entityCode)
+  await expect(page.getByRole('cell', { name: goldenKey, exact: true }).first()).toBeVisible()
+  await expect(page.getByText('Created', { exact: true }).first()).toBeVisible()
+  await expect(page.getByText('Updated', { exact: true }).first()).toBeVisible()
+  const recordEventRow = page.getByRole('row').filter({
+    has: page.getByRole('cell', { name: goldenKey, exact: true }),
+  }).first()
+  await recordEventRow.getByText('Показать JSON', { exact: true }).click()
+  await expect(recordEventRow.locator('details[open] pre')).toContainText(goldenKey)
+  await page.getByRole('button', { name: 'Обновить', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Обновить', exact: true })).toBeEnabled()
+  await page.screenshot({ path: testInfo.outputPath('outbox.png'), fullPage: true })
+
+  expect(httpErrors, 'HTTP-ответы с ошибками').toEqual([
+    `409 PUT http://localhost:8080/api/records/${entityCode}/${goldenKey}`,
+  ])
+  expect(consoleErrors.filter(message => !message.includes('the server responded with a status of 409')), 'Ошибки console.error').toEqual([])
+  expect(pageErrors, 'Необработанные ошибки страницы').toEqual([])
+  expect(notFound, 'HTTP 404').toEqual([])
+  expect(failedRequests, 'Неудачные сетевые запросы').toEqual([])
+})

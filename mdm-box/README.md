@@ -1,0 +1,144 @@
+# mdm-box
+
+Коробочная MDM/НСИ-платформа с метаданными-управляемым ядром.
+Архитектурные решения зафиксированы в `MDM. Базовая линия архитектурных решений.md`
+(рядом с проектом); ниже — только как запустить и что где лежит.
+
+## Стек
+
+- Java 21 (целевая; код совместим с 17) + Spring Boot 3 + Maven
+- PostgreSQL (единственная поддерживаемая СУБД, ADR-018) + Flyway (ADR-026)
+- Модульный монолит (ADR-012): `metamodel`, `records`, `integration/outbox`
+
+## Запуск
+
+```bash
+docker compose up -d postgres
+mvn spring-boot:run
+```
+
+Для работы с `mdm-box-ui` используйте dev-профиль (CORS для `localhost:5173`):
+
+```bash
+mvn spring-boot:run -Dspring-boot.run.profiles=dev
+```
+
+Тесты (миграция + сквозной сценарий на embedded PostgreSQL, без Docker):
+
+```bash
+mvn test
+```
+
+## Поток работы (MVP)
+
+1. **Моделируем сущность** в метамодели (ADR-016):
+
+```bash
+curl -X POST localhost:8080/api/metamodel/entities \
+  -H 'Content-Type: application/json' \
+  -d '{"code": "legal_entity", "name": "Юридическое лицо", "key_prefix": "LE"}'
+
+curl -X POST localhost:8080/api/metamodel/entities/legal_entity/attributes \
+  -H 'Content-Type: application/json' \
+  -d '{"code": "inn", "name": "ИНН", "data_type": "string", "required": true,
+       "match_key": true, "unique_per_entity": true,
+       "validation": {"regex": "^\\d{10}$"}}'
+
+curl -X POST localhost:8080/api/metamodel/entities/legal_entity/publish
+```
+
+Публикация в той же транзакции генерирует физику (ADR-003): партиции
+`record_legal_entity` / `record_version_legal_entity` / `record_version_archive_legal_entity`,
+последовательность golden key, индексы по match/unique-атрибутам,
+view `v_legal_entity`.
+
+2. **Системы создают записи только через create-request** (ADR-005):
+
+```bash
+curl -X POST localhost:8080/api/records/create-request \
+  -H 'Content-Type: application/json' \
+  -d '{"source_system": "erp", "source_request_id": "req-1",
+       "entity_code": "legal_entity",
+       "attributes": {"inn": "7707083893", "name_full": "ООО Ромашка"}}'
+# -> {"result": "OK_NEW", "golden_key": "LE-000001"}
+# повтор с тем же source_request_id -> тот же ответ (идемпотентность)
+# тот же ИНН из другой системы -> {"result": "OK_EXISTING", ...}
+```
+
+3. **Импортируем CSV** в adoption-режиме через тот же create-request:
+
+```bash
+curl -X POST localhost:8080/api/records/import/csv \
+  -F source_system=legacy -F entity_code=legal_entity -F file=@legal_entities.csv
+```
+
+Первая строка CSV — коды атрибутов. Каждая строка получает
+`source_request_id = имя_файла:номер_строки`; повтор файла не создаёт дубли.
+Импорт выполняется чанками по `mdm.import.csv.chunk-size` строк (по умолчанию 500)
+и возвращает построчный отчёт `OK_NEW / OK_EXISTING / REJECTED / ERROR`.
+
+4. **Обновляем запись** полным снапшотом атрибутов (версия n+1, ADR-006):
+
+```bash
+curl -X PUT localhost:8080/api/records/legal_entity/LE-000001 \
+  -H 'Content-Type: application/json' \
+  -d '{"expected_version": 1, "source_system": "erp", "correlation_id": "update-1",
+       "author": "steward", "change_reason": "уточнение наименования",
+       "attributes": {"inn": "7707083893", "name_full": "ООО Ромашка Новая"}}'
+# -> {"golden_key": "LE-000001", "version": 2, "entity_version": 1}
+```
+
+`expected_version` обязателен: при несовпадении с текущей версией API возвращает 409.
+Опциональный `valid_from` в ISO-8601 планирует будущую версию: старый valid-time
+интервал закрывается на её границе, но `current_version_id` и outbox не меняются
+до активации scheduler'ом. As-of чтение использует только valid-time интервалы.
+Пока существует неактивированная версия, новые апдейты отклоняются с 409: сначала
+нужно дождаться её активации или отменить её. Scheduler с интервалом
+`mdm.activation.fixed-delay` (по умолчанию 1000 мс) переключает `current_version_id`
+на наступившие версии и пишет `Updated` в outbox. Каждый тик обрабатывает не более
+500 записей в одной короткой транзакции. Конверт и payload
+совпадают с событием обычного обновления.
+
+Отмена запланированной версии восстанавливает `valid_to = infinity` у текущей:
+
+```bash
+curl -X DELETE localhost:8080/api/records/legal_entity/LE-000001/versions/2
+```
+
+`valid_from` в прошлом — осознанное исправление valid-time: оно меняет ответы as-of
+за скорректированный период и требует непустого `change_reason`. Дата исправления
+не может быть раньше начала текущей версии.
+
+5. **Читаем** (ADR-006):
+
+```bash
+curl localhost:8080/api/records/legal_entity/LE-000001
+curl 'localhost:8080/api/records/legal_entity/LE-000001?asOf=2026-03-01T00:00:00Z'
+```
+
+6. **События** Created/Updated лежат в `outbox_event` (конверт по ADR-007).
+Read-only лента доступна с фильтром и лимитом (1–500, по умолчанию 100):
+
+```bash
+curl 'localhost:8080/api/outbox?entity=legal_entity&limit=100'
+```
+
+Релей в Kafka — итерация 2 (ADR-020).
+
+## Структура
+
+```
+src/main/java/io/mdmbox/
+  metamodel/      метамодель: api, service, store (ADR-016), generation (ADR-003)
+  records/        записи: create-request + CSV, обновление + scheduler, чтение + as-of (ADR-006)
+  integration/    outbox (ADR-007/020)
+  common/         ошибки API
+src/main/resources/db/migration/   Flyway-миграции
+src/test/java/    миграционный и сквозной тесты (embedded PostgreSQL)
+```
+
+## Что дальше (по плану MVP)
+
+- Статусная модель версий записей (ADR-006)
+- Merged + tombstone (ADR-008), релей outbox в Kafka (ADR-020)
+- Загрузчик контент-пака (`MDM. Контент-пак/`, ADR-027)

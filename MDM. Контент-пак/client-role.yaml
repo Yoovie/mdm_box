@@ -1,0 +1,51 @@
+# Домен: Клиент — паттерн «роль субъекта» (party-role)
+entity:
+  code: client
+  name: Клиент
+  kind: flat
+  key_prefix: CL
+  description: >
+    Роль «клиент» субъекта — юрлица или физлица. НЕ дублирует реквизиты субъекта:
+    ИНН, наименование, адрес живут в legal_entity / person. Роль хранит только
+    атрибуты отношения «он наш клиент»: сегмент, менеджер, лимиты.
+    Антипаттерн: сущность «Клиент» с собственными ИНН/адресом (ADR-027, линтер).
+  match_keys: [subject_ref]   # один субъект — одна роль клиента (см. constraint)
+  attributes:
+    - code: subject_ref
+      name: Субъект
+      data_type: ref
+      ref_targets: [legal_entity, person]   # полиморфная ссылка — требование к платформе (см. Открытые вопросы)
+      required: true
+      match_key: true
+    - code: segment
+      name: Сегмент
+      data_type: enum
+      required: false
+      enum_options: [key_account, mid, small, micro]
+      # домены значений по каналам различаются — тогда отдельные профили (ADR-009/010)
+    - code: manager
+      name: Ответственный менеджер
+      data_type: string         # кандидат на ref к справочнику «Сотрудник», если он появится
+      required: false
+    - code: client_since
+      name: Клиент с
+      data_type: date
+      required: false
+    - code: source
+      name: Источник привлечения
+      data_type: enum
+      required: false
+      enum_options: [inbound, outbound, referral, partner]
+    - code: credit_limit
+      name: Кредитный лимит
+      data_type: decimal
+      required: false
+    - code: status
+      name: Статус
+      data_type: enum
+      required: true
+      enum_options: [active, dormant, lost]
+      default: active
+  constraints:
+    - {type: unique_together, fields: [subject_ref],
+       message: У субъекта уже есть роль «Клиент» — создайте связь вместо новой роли}

@@ -1,0 +1,55 @@
+# Домен: Юрлицо
+entity:
+  code: legal_entity
+  name: Юрлицо
+  kind: flat
+  key_prefix: LE          # golden-ключ: LE-000123 (ADR-019)
+  description: Юридическое лицо. Эталонные реквизиты; обогащение из ЕГРЮЛ — внешний источник, пишет MDM (ADR-001).
+  match_keys: [inn, ogrn] # ключи матчинга create-request / adoption-реплея (ADR-005)
+  attributes:
+    - code: inn
+      name: ИНН
+      data_type: string
+      required: true
+      match_key: true
+      unique_per_entity: true     # генерация: частичный unique-индекс (ADR-003)
+      validation:
+        - {type: regex, pattern: '^\d{10}$', message: ИНН юрлица — 10 цифр}
+        - {type: checksum, algorithm: inn10, message: Контрольная сумма ИНН не сошлась}
+    - code: kpp
+      name: КПП
+      data_type: string
+      required: false
+      validation:
+        - {type: regex, pattern: '^\d{9}$'}
+    - code: ogrn
+      name: ОГРН
+      data_type: string
+      required: false
+      match_key: true
+      validation:
+        - {type: regex, pattern: '^\d{13}$'}
+    - code: name_full
+      name: Полное наименование
+      data_type: string
+      required: true
+      match_key: false            # участвует в фаззи-матчинге (итерация 2), не в точном
+    - code: name_short
+      name: Краткое наименование
+      data_type: string
+      required: false
+    - code: opf
+      name: Организационно-правовая форма
+      data_type: string           # кандидат на ref к классификатору ОКОПФ при его подключении
+      required: false
+    - code: legal_address
+      name: Юридический адрес
+      data_type: composed
+      composed_type: address
+      required: false
+    - code: status
+      name: Статус
+      data_type: enum
+      required: true
+      enum_options: [active, reorganization, liquidating, liquidated]
+      default: active

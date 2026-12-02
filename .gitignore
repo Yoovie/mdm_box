@@ -1,0 +1,28 @@
+# macOS
+.DS_Store
+
+# IDE
+.idea/
+.vscode/
+*.iml
+
+# Java / Maven
+target/
+*.class
+*.log
+
+# Node / Vite
+node_modules/
+dist/
+dist-ssr/
+playwright-report/
+test-results/
+*.local
+
+# Env
+.env
+.env.*
+!.env.example
+
+# Локальные архивы-снимки проекта
+*.zip

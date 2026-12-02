@@ -1,0 +1,150 @@
+package io.mdmbox.metamodel.service;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import io.mdmbox.common.ApiException;
+import io.mdmbox.metamodel.generation.GenerationService;
+import io.mdmbox.metamodel.store.MetamodelRepository;
+import io.mdmbox.metamodel.store.MetamodelRepository.AttributeRow;
+import io.mdmbox.metamodel.store.MetamodelRepository.EntityRow;
+import io.mdmbox.metamodel.store.MetamodelRepository.VersionRow;
+
+/**
+ * Операции над метамоделью (ADR-016): создание сущностей, наполнение
+ * draft-версий атрибутами, публикация (вместе с генерацией физики, ADR-003).
+ */
+@Service
+public class MetamodelService {
+
+    private static final Pattern ENTITY_CODE = Pattern.compile("^[a-z][a-z0-9_]{0,49}$");
+    private static final Pattern KEY_PREFIX = Pattern.compile("^[A-Z]{1,6}$");
+    private static final Set<String> DATA_TYPES = Set.of(
+            "string", "integer", "decimal", "boolean", "date", "timestamp",
+            "enum", "ref", "composed");
+
+    private final MetamodelRepository repo;
+    private final GenerationService generation;
+
+    public MetamodelService(MetamodelRepository repo, GenerationService generation) {
+        this.repo = repo;
+        this.generation = generation;
+    }
+
+    @Transactional
+    public long createEntity(String code, String name, String kind, String keyPrefix) {
+        if (!ENTITY_CODE.matcher(code).matches()) {
+            throw new ApiException("code сущности должен быть ^[a-z][a-z0-9_]{0,49}$: " + code);
+        }
+        if (!KEY_PREFIX.matcher(keyPrefix).matches()) {
+            throw new ApiException("key_prefix — 1-6 латинских заглавных букв: " + keyPrefix);
+        }
+        repo.findEntityByCode(code).ifPresent(e -> {
+            throw ApiException.conflict("сущность уже существует: " + code);
+        });
+        long entityId = repo.insertEntity(code, name, kind == null ? "flat" : kind, keyPrefix);
+        repo.createDraftVersion(entityId); // первая draft-версия — сразу
+        return entityId;
+    }
+
+    /** Создать следующую draft-версию (после публикации предыдущей). */
+    @Transactional
+    public int createDraft(String entityCode) {
+        EntityRow entity = entityOrThrow(entityCode);
+        repo.findDraft(entity.id()).ifPresent(d -> {
+            throw ApiException.conflict("черновик уже существует: версия " + d.version());
+        });
+        long versionId = repo.createDraftVersion(entity.id());
+        return repo.findDraft(entity.id()).orElseThrow().version();
+    }
+
+    @Transactional
+    public void addAttribute(String entityCode, AttributeSpec spec) {
+        EntityRow entity = entityOrThrow(entityCode);
+        VersionRow draft = repo.findDraft(entity.id())
+                .orElseThrow(() -> ApiException.conflict(
+                        "нет черновика; создайте версию: POST /api/metamodel/entities/" + entityCode + "/draft"));
+        validateSpec(spec);
+        repo.insertAttribute(draft.id(), spec.code(), spec.name(), spec.dataType(),
+                spec.required(), spec.matchKey(), spec.uniquePerEntity(), spec.personalData(),
+                spec.refTargets(), spec.enumOptions(), spec.composedType(), spec.validation());
+    }
+
+    /**
+     * Публикация: draft -> published, прежний published -> superseded,
+     * генерация физики. Всё в одной транзакции (ADR-003/016).
+     */
+    @Transactional
+    public int publish(String entityCode) {
+        EntityRow entity = entityOrThrow(entityCode);
+        VersionRow draft = repo.findDraft(entity.id())
+                .orElseThrow(() -> ApiException.conflict("нет черновика для публикации"));
+        List<AttributeRow> attributes = repo.attributesOf(draft.id());
+        if (attributes.isEmpty()) {
+            throw new ApiException("нельзя публиковать версию без атрибутов");
+        }
+
+        repo.findPublished(entity.id()).ifPresent(p -> repo.markSuperseded(p.id()));
+        repo.markPublished(draft.id());
+
+        generation.generate(entity.id(), entity.code(), attributes);
+        return draft.version();
+    }
+
+    @Transactional(readOnly = true)
+    public Map<String, Object> describe(String entityCode) {
+        EntityRow entity = entityOrThrow(entityCode);
+        var published = repo.findPublished(entity.id());
+        var draft = repo.findDraft(entity.id());
+        Map<String, Object> description = new HashMap<>();
+        description.put("entity", entity);
+        description.put("published", published.map(v -> Map.of(
+                "version", v.version(),
+                "attributes", repo.attributesOf(v.id()))).orElse(null));
+        description.put("draft", draft.map(v -> Map.of(
+                "version", v.version(),
+                "attributes", repo.attributesOf(v.id()))).orElse(null));
+        return description;
+    }
+
+    @Transactional(readOnly = true)
+    public List<EntityRow> list() {
+        return repo.listEntities();
+    }
+
+    private void validateSpec(AttributeSpec spec) {
+        if (!ENTITY_CODE.matcher(spec.code()).matches()) {
+            throw new ApiException("code атрибута должен быть ^[a-z][a-z0-9_]{0,49}$: " + spec.code());
+        }
+        if (!DATA_TYPES.contains(spec.dataType())) {
+            throw new ApiException("неизвестный data_type: " + spec.dataType()
+                    + "; допустимые: " + DATA_TYPES);
+        }
+        if ("enum".equals(spec.dataType()) && spec.enumOptions() == null) {
+            throw new ApiException("для enum нужен enum_options");
+        }
+        if ("ref".equals(spec.dataType()) && spec.refTargets() == null) {
+            throw new ApiException("для ref нужен ref_targets (список кодов сущностей)");
+        }
+        if ("composed".equals(spec.dataType()) && spec.composedType() == null) {
+            throw new ApiException("для composed нужен composed_type (код shared_type)");
+        }
+    }
+
+    private EntityRow entityOrThrow(String code) {
+        return repo.findEntityByCode(code)
+                .orElseThrow(() -> ApiException.notFound("сущность " + code));
+    }
+
+    /** Входная спецификация атрибута (jsonb-поля — сырым json-текстом). */
+    public record AttributeSpec(String code, String name, String dataType,
+                                boolean required, boolean matchKey, boolean uniquePerEntity,
+                                boolean personalData, String refTargets, String enumOptions,
+                                String composedType, String validation) {}
+}
