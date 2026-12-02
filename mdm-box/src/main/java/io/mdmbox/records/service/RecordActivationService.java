@@ -45,10 +45,9 @@ public class RecordActivationService {
             records.updateCurrentVersion(version.entityId(), version.recordId(), version.id());
             outbox.append("Updated", version.entityCode(), version.goldenKey(),
                     version.entityVersion(), version.sourceSystem(), version.correlationId(),
-                    Map.of("golden_key", version.goldenKey(),
-                           "version", version.version(),
-                           "entity_version", version.entityVersion(),
-                           "attributes", attributesOf(version)));
+                    outbox.snapshot(version.goldenKey(), version.version(), version.entityVersion(),
+                            version.recordStatus(), version.validFrom(), version.validTo(),
+                            attributesOf(version)));
         }
         return dueVersions.size();
     }

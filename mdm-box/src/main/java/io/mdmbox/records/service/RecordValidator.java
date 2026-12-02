@@ -3,7 +3,9 @@ package io.mdmbox.records.service;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Component;
 
@@ -28,6 +30,13 @@ public class RecordValidator {
             errors.add("attributes не переданы");
             return errors;
         }
+        Set<String> knownAttributes = schema.stream()
+                .map(AttributeRow::code)
+                .collect(Collectors.toSet());
+        attributes.keySet().stream()
+                .filter(code -> !knownAttributes.contains(code))
+                .sorted()
+                .forEach(code -> errors.add("неизвестный атрибут: " + code));
         for (AttributeRow attr : schema) {
             Object value = attributes.get(attr.code());
             if (value == null) {

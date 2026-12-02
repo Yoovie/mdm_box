@@ -168,9 +168,10 @@ test('полный сценарий MDM на живом бэкенде', async (
   await page.screenshot({ path: testInfo.outputPath('outbox.png'), fullPage: true })
 
   expect(httpErrors, 'HTTP-ответы с ошибками').toEqual([
+    '422 POST http://localhost:8080/api/records/create-request',
     `409 PUT http://localhost:8080/api/records/${entityCode}/${goldenKey}`,
   ])
-  expect(consoleErrors.filter(message => !message.includes('the server responded with a status of 409')), 'Ошибки console.error').toEqual([])
+  expect(consoleErrors.filter(message => !/the server responded with a status of (409|422)/.test(message)), 'Ошибки console.error').toEqual([])
   expect(pageErrors, 'Необработанные ошибки страницы').toEqual([])
   expect(notFound, 'HTTP 404').toEqual([])
   expect(failedRequests, 'Неудачные сетевые запросы').toEqual([])

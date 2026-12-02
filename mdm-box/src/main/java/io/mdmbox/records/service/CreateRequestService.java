@@ -1,5 +1,6 @@
 package io.mdmbox.records.service;
 
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 
@@ -53,6 +54,10 @@ public class CreateRequestService {
 
     @Transactional
     public CreateResponse handle(CreateRequest request) {
+        validateIdentity(request);
+        lock(lockKey("create-request", request.entity_code(),
+                request.source_system(), request.source_request_id()));
+
         // 1. Идемпотентность: повтор того же запроса возвращает сохранённый результат
         var existing = findLoggedResult(request);
         if (existing != null) {
@@ -73,11 +78,18 @@ public class CreateRequestService {
             return new CreateResponse("REJECTED", null, errors);
         }
 
-        // 3. Точный матчинг по match-ключам (search-before-create)
-        for (AttributeRow attr : schema) {
-            if (!attr.matchKey()) {
-                continue;
+        // 3. Общие advisory locks сериализуют только запросы с пересекающимися match-ключами.
+        List<AttributeRow> matchAttributes = schema.stream()
+                .filter(AttributeRow::matchKey)
+                .sorted(Comparator.comparing(AttributeRow::code))
+                .toList();
+        for (AttributeRow attr : matchAttributes) {
+            Object candidate = request.attributes().get(attr.code());
+            if (candidate != null) {
+                lock(lockKey("match", String.valueOf(entity.id()), attr.code(), candidate.toString()));
             }
+        }
+        for (AttributeRow attr : matchAttributes) {
             Object candidate = request.attributes().get(attr.code());
             if (candidate == null) {
                 continue;
@@ -101,18 +113,41 @@ public class CreateRequestService {
                 1, valueJson, request.source_system(), "create-request", null,
                 request.source_system(), request.source_request_id());
         records.updateCurrentVersion(entity.id(), recordId, versionId);
+        RecordRepository.VersionRow inserted = records.findVersionById(entity.id(), versionId)
+                .orElseThrow(() -> new IllegalStateException("не найдена созданная версия записи"));
 
         outbox.append("Created", entity.code(), goldenKey, published.version(),
                 request.source_system(), request.source_request_id(),
-                Map.of("golden_key", goldenKey,
-                       "version", 1,
-                       "attributes", request.attributes()));
+                outbox.snapshot(goldenKey, 1, published.version(), "active",
+                        inserted.validFrom(), inserted.validTo(), request.attributes()));
 
         logResult(request, "OK_NEW", goldenKey, null);
         return new CreateResponse("OK_NEW", goldenKey, null);
     }
 
     // ------------------------------------------------------------------
+
+    private void validateIdentity(CreateRequest request) {
+        if (request == null || request.source_system() == null || request.source_system().isBlank()
+                || request.source_request_id() == null || request.source_request_id().isBlank()
+                || request.entity_code() == null || request.entity_code().isBlank()) {
+            throw new ApiException(
+                    "source_system, source_request_id и entity_code обязательны");
+        }
+    }
+
+    private String lockKey(String namespace, String... parts) {
+        StringBuilder key = new StringBuilder(namespace);
+        for (String part : parts) {
+            key.append('|').append(part.length()).append(':').append(part);
+        }
+        return key.toString();
+    }
+
+    private void lock(String key) {
+        jdbc.queryForObject(
+                "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", Object.class, key);
+    }
 
     private CreateResponse findLoggedResult(CreateRequest request) {
         List<Map<String, Object>> rows = jdbc.queryForList(

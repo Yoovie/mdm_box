@@ -6,6 +6,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -71,9 +72,16 @@ public class MetamodelService {
                 .orElseThrow(() -> ApiException.conflict(
                         "нет черновика; создайте версию: POST /api/metamodel/entities/" + entityCode + "/draft"));
         validateSpec(spec);
-        repo.insertAttribute(draft.id(), spec.code(), spec.name(), spec.dataType(),
-                spec.required(), spec.matchKey(), spec.uniquePerEntity(), spec.personalData(),
-                spec.refTargets(), spec.enumOptions(), spec.composedType(), spec.validation());
+        if (repo.attributesOf(draft.id()).stream().anyMatch(attr -> attr.code().equals(spec.code()))) {
+            throw ApiException.conflict("атрибут уже существует в draft: " + spec.code());
+        }
+        try {
+            repo.insertAttribute(draft.id(), spec.code(), spec.name(), spec.dataType(),
+                    spec.required(), spec.matchKey(), spec.uniquePerEntity(), spec.personalData(),
+                    spec.refTargets(), spec.enumOptions(), spec.composedType(), spec.validation());
+        } catch (DataIntegrityViolationException e) {
+            throw ApiException.conflict("атрибут уже существует в draft: " + spec.code());
+        }
     }
 
     /**
@@ -93,7 +101,7 @@ public class MetamodelService {
         repo.findPublished(entity.id()).ifPresent(p -> repo.markSuperseded(p.id()));
         repo.markPublished(draft.id());
 
-        generation.generate(entity.id(), entity.code(), attributes);
+        generation.generate(entity.id(), draft.id(), entity.code(), attributes);
         return draft.version();
     }
 

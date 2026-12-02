@@ -25,9 +25,20 @@ public class OutboxService {
         this.mapper = mapper;
     }
 
+    public record SnapshotPayload(String golden_key, int version, int entity_version,
+                                  String record_status, String valid_from, String valid_to,
+                                  Map<String, Object> attributes) {}
+
+    public SnapshotPayload snapshot(String goldenKey, int version, int entityVersion,
+                                    String recordStatus, String validFrom, String validTo,
+                                    Map<String, Object> attributes) {
+        return new SnapshotPayload(goldenKey, version, entityVersion,
+                recordStatus, validFrom, validTo, attributes);
+    }
+
     public void append(String eventType, String entityType, String entityKey,
                        int entityVersion, String sourceSystem, String correlationId,
-                       Map<String, Object> payload) {
+                       SnapshotPayload payload) {
         try {
             jdbc.update("""
                     INSERT INTO outbox_event (event_type, entity_type, entity_key,

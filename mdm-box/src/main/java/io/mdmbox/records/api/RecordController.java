@@ -1,8 +1,11 @@
 package io.mdmbox.records.api;
 
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeParseException;
 import java.util.Map;
 
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -52,8 +55,14 @@ public class RecordController {
 
     /** ADR-005: единственная точка создания записей. */
     @PostMapping("/create-request")
-    public CreateResponse createRequest(@RequestBody CreateRequest request) {
-        return createRequests.handle(request);
+    public ResponseEntity<CreateResponse> createRequest(@RequestBody CreateRequest request) {
+        CreateResponse response = createRequests.handle(request);
+        HttpStatus status = switch (response.result()) {
+            case "OK_NEW" -> HttpStatus.CREATED;
+            case "REJECTED" -> HttpStatus.UNPROCESSABLE_ENTITY;
+            default -> HttpStatus.OK;
+        };
+        return ResponseEntity.status(status).body(response);
     }
 
     @PutMapping("/{entity}/{goldenKey}")
@@ -87,6 +96,11 @@ public class RecordController {
     public Map<String, Object> getAsOf(@PathVariable String entity,
                                        @PathVariable String goldenKey,
                                        @RequestParam String asOf) {
+        try {
+            OffsetDateTime.parse(asOf);
+        } catch (DateTimeParseException e) {
+            throw new ApiException("asOf должен быть ISO-8601 с часовым поясом: " + asOf);
+        }
         RecordRow record = findRecord(entity, goldenKey);
         VersionRow version = records.findVersionAsOf(record, asOf)
                 .orElseThrow(() -> ApiException.notFound(

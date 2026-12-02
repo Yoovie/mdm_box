@@ -50,7 +50,10 @@ curl -X POST localhost:8080/api/metamodel/entities/legal_entity/publish
 Публикация в той же транзакции генерирует физику (ADR-003): партиции
 `record_legal_entity` / `record_version_legal_entity` / `record_version_archive_legal_entity`,
 последовательность golden key, индексы по match/unique-атрибутам,
-view `v_legal_entity`.
+view `v_legal_entity`. Имена объектов ограничены 63 байтами PostgreSQL: длинные имена
+получают детерминированный SHA-256-суффикс. Все объекты регистрируются в
+`generated_object`; при новой публикации устаревшие match/unique-индексы удаляются,
+а партиции и последовательности сохраняются.
 
 2. **Системы создают записи только через create-request** (ADR-005):
 
@@ -64,6 +67,12 @@ curl -X POST localhost:8080/api/records/create-request \
 # повтор с тем же source_request_id -> тот же ответ (идемпотентность)
 # тот же ИНН из другой системы -> {"result": "OK_EXISTING", ...}
 ```
+
+`OK_NEW` возвращается со статусом 201, `OK_EXISTING` — 200, `REJECTED` — 422.
+Повторы request ID и запросы с одинаковыми match-ключами сериализуются advisory locks,
+поэтому параллельные create-request не создают дубли. Атрибуты, отсутствующие в
+published-схеме, отклоняются с ошибкой `неизвестный атрибут: <code>`; это же правило
+действует при обновлении и CSV-импорте.
 
 3. **Импортируем CSV** в adoption-режиме через тот же create-request:
 
@@ -117,6 +126,8 @@ curl 'localhost:8080/api/records/legal_entity/LE-000001?asOf=2026-03-01T00:00:00
 ```
 
 6. **События** Created/Updated лежат в `outbox_event` (конверт по ADR-007).
+Payload всегда содержит полный снапшот: `golden_key`, `version`, `entity_version`,
+`record_status`, `valid_from`, `valid_to`, `attributes`.
 Read-only лента доступна с фильтром и лимитом (1–500, по умолчанию 100):
 
 ```bash
@@ -124,6 +135,10 @@ curl 'localhost:8080/api/outbox?entity=legal_entity&limit=100'
 ```
 
 Релей в Kafka — итерация 2 (ADR-020).
+
+Ошибки API используют 400 для некорректного запроса (включая malformed `asOf`),
+404 для отсутствующих сущностей/записей/версий, 409 для конфликтов состояния и дублей
+атрибутов, 422 для ошибок валидации атрибутов записи.
 
 ## Структура
 

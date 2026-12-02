@@ -68,7 +68,7 @@ public class UpdateRecordService {
         List<AttributeRow> schema = metamodel.attributesOf(published.id());
         List<String> errors = validator.validate(schema, request.attributes());
         if (!errors.isEmpty()) {
-            throw new ApiException(String.join("; ", errors));
+            throw ApiException.unprocessable(String.join("; ", errors));
         }
 
         if (records.hasPendingVersion(entity.id(), record.id(), current.version())) {
@@ -96,12 +96,12 @@ public class UpdateRecordService {
                 validFrom, request.source_system(), request.correlation_id());
         if (!future) {
             records.updateCurrentVersion(entity.id(), record.id(), versionId);
+            RecordRepository.VersionRow inserted = records.findVersionById(entity.id(), versionId)
+                    .orElseThrow(() -> new IllegalStateException("не найдена созданная версия записи"));
             outbox.append("Updated", entity.code(), goldenKey, published.version(),
                     request.source_system(), request.correlation_id(),
-                    Map.of("golden_key", goldenKey,
-                           "version", nextVersion,
-                           "entity_version", published.version(),
-                           "attributes", request.attributes()));
+                    outbox.snapshot(goldenKey, nextVersion, published.version(), record.status(),
+                            inserted.validFrom(), inserted.validTo(), request.attributes()));
         }
         return new UpdateResponse(goldenKey, nextVersion, published.version());
     }

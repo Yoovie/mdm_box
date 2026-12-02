@@ -22,6 +22,7 @@ public class RecordRepository {
 
     public record ActivationRow(long id, long entityId, long recordId, String entityCode,
                                 String goldenKey, int version, int entityVersion, String value,
+                                String recordStatus, String validFrom, String validTo,
                                 String sourceSystem, String correlationId) {}
 
     private static final RowMapper<RecordRow> RECORD_MAPPER = (rs, n) -> new RecordRow(
@@ -131,7 +132,8 @@ public class RecordRepository {
                 """
                 SELECT rv.id, rv.entity_id, rv.record_id, e.code AS entity_code,
                        r.golden_key, rv.version, ev.version AS entity_version,
-                       rv.value, rv.source_system, rv.correlation_id
+                       rv.value, r.status AS record_status, rv.valid_from, rv.valid_to,
+                       rv.source_system, rv.correlation_id
                 FROM record r
                 JOIN record_version current
                   ON current.id = r.current_version_id AND current.entity_id = r.entity_id
@@ -149,6 +151,7 @@ public class RecordRepository {
                         rs.getLong("id"), rs.getLong("entity_id"), rs.getLong("record_id"),
                         rs.getString("entity_code"), rs.getString("golden_key"),
                         rs.getInt("version"), rs.getInt("entity_version"), rs.getString("value"),
+                        rs.getString("record_status"), rs.getString("valid_from"), rs.getString("valid_to"),
                         rs.getString("source_system"), rs.getString("correlation_id")),
                 limit);
     }
@@ -179,14 +182,18 @@ public class RecordRepository {
                 String.class, entityId, attributeCode, value);
     }
 
+    public Optional<VersionRow> findVersionById(long entityId, long versionId) {
+        List<VersionRow> rows = jdbc.query(
+                "SELECT * FROM record_version WHERE id = ? AND entity_id = ?",
+                VERSION_MAPPER, versionId, entityId);
+        return rows.stream().findFirst();
+    }
+
     public Optional<VersionRow> findCurrentVersion(RecordRow record) {
         if (record.currentVersionId() == null) {
             return Optional.empty();
         }
-        List<VersionRow> rows = jdbc.query(
-                "SELECT * FROM record_version WHERE id = ? AND entity_id = ?",
-                VERSION_MAPPER, record.currentVersionId(), record.entityId());
-        return rows.stream().findFirst();
+        return findVersionById(record.entityId(), record.currentVersionId());
     }
 
     /** As-of чтение (ADR-006): версия, действовавшая на момент времени. */

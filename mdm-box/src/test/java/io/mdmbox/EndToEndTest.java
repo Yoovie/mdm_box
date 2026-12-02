@@ -1,6 +1,7 @@
 package io.mdmbox;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -8,12 +9,21 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import javax.sql.DataSource;
 
 import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -21,6 +31,7 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import io.mdmbox.common.ApiException;
@@ -58,10 +69,11 @@ class EndToEndTest {
     private RecordRepository records;
     private JdbcTemplate jdbc;
     private TransactionTemplate transactions;
+    private ObjectMapper mapper;
+    private EmbeddedPostgres pg;
 
     @BeforeEach
     void setUp() {
-        EmbeddedPostgres pg;
         try {
             pg = EmbeddedPostgres.start();
         } catch (Exception e) {
@@ -72,7 +84,7 @@ class EndToEndTest {
 
         jdbc = new JdbcTemplate(ds);
         transactions = new TransactionTemplate(new DataSourceTransactionManager(ds));
-        ObjectMapper mapper = new ObjectMapper();
+        mapper = new ObjectMapper();
         MetamodelRepository metamodelRepo = new MetamodelRepository(jdbc);
         records = new RecordRepository(jdbc);
         OutboxService outbox = new OutboxService(jdbc, mapper);
@@ -100,6 +112,13 @@ class EndToEndTest {
         metamodelService.publish("legal_entity");
     }
 
+    @AfterEach
+    void tearDown() throws Exception {
+        if (pg != null) {
+            pg.close();
+        }
+    }
+
     @Test
     void describeSupportsMissingPublishedOrDraft() {
         metamodelService.createEntity("new_entity", "Новая сущность", "flat", "NE");
@@ -119,7 +138,85 @@ class EndToEndTest {
     }
 
     @Test
-    void fullCycle() {
+    void generatedNamesFitPostgresLimitAndRemainDistinct() {
+        String entityCode = "entity_" + "a".repeat(43);
+        String firstAttribute = "shared_prefix_" + "a".repeat(36);
+        String secondAttribute = "shared_prefix_" + "b".repeat(36);
+        metamodelService.createEntity(entityCode, "Длинное имя", "flat", "LN");
+        metamodelService.addAttribute(entityCode, new AttributeSpec(
+                firstAttribute, "Первый", "string", true, false, true, false,
+                null, null, null, null));
+        metamodelService.addAttribute(entityCode, new AttributeSpec(
+                secondAttribute, "Второй", "string", true, true, false, false,
+                null, null, null, null));
+
+        metamodelService.publish(entityCode);
+
+        Long entityId = jdbc.queryForObject(
+                "SELECT id FROM entity WHERE code = ?", Long.class, entityCode);
+        List<Map<String, Object>> objects = jdbc.queryForList(
+                "SELECT * FROM generated_object WHERE entity_id = ?", entityId);
+        assertEquals(7, objects.size());
+        assertEquals(7, objects.stream().map(row -> row.get("object_name")).distinct().count());
+        assertTrue(objects.stream().allMatch(row ->
+                row.get("object_name").toString().getBytes(StandardCharsets.UTF_8).length <= 63));
+        assertEquals(2, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM generated_object WHERE entity_id = ? AND object_type = 'index'",
+                Integer.class, entityId));
+        assertEquals(0, jdbc.queryForObject(
+                """
+                SELECT COUNT(*) FROM generated_object generated
+                WHERE entity_id = ? AND NOT EXISTS (
+                    SELECT 1 FROM pg_class object
+                    JOIN pg_namespace namespace ON namespace.oid = object.relnamespace
+                    WHERE object.relname = generated.object_name
+                      AND namespace.nspname = current_schema()
+                )
+                """,
+                Integer.class, entityId));
+    }
+
+    @Test
+    void publishingRemovesIndexesNoLongerPresentInMetamodel() {
+        jdbc.update("DELETE FROM generated_object WHERE entity_id = 1");
+        metamodelService.createDraft("legal_entity");
+        metamodelService.addAttribute("legal_entity", new AttributeSpec(
+                "inn", "ИНН", "string", true, true, false, false,
+                null, null, null, null));
+        metamodelService.addAttribute("legal_entity", new AttributeSpec(
+                "name_full", "Полное наименование", "string", true, false, false, false,
+                null, null, null, null));
+
+        metamodelService.publish("legal_entity");
+
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM pg_class WHERE relname = 'uq_legal_entity_inn'", Integer.class));
+        assertEquals(1, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM pg_class WHERE relname = 'idx_legal_entity_inn'", Integer.class));
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM generated_object WHERE object_name = 'uq_legal_entity_inn'",
+                Integer.class));
+        assertEquals(1, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM generated_object WHERE object_name = 'idx_legal_entity_inn'",
+                Integer.class));
+        assertEquals(6, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM generated_object WHERE entity_id = 1", Integer.class));
+
+        metamodelService.createDraft("legal_entity");
+        metamodelService.addAttribute("legal_entity", new AttributeSpec(
+                "name_full", "Полное наименование", "string", true, false, false, false,
+                null, null, null, null));
+        metamodelService.publish("legal_entity");
+
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM pg_class WHERE relname = 'idx_legal_entity_inn'", Integer.class));
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM generated_object WHERE entity_id = 1 AND object_type = 'index'",
+                Integer.class));
+    }
+
+    @Test
+    void fullCycle() throws Exception {
         // 1. Новая запись -> OK_NEW с golden key
         var created = createRequestService.handle(new CreateRequest(
                 "erp", "req-1", "legal_entity",
@@ -164,6 +261,9 @@ class EndToEndTest {
         assertEquals("LE-000001", envelope.get("entity_key"));
         assertEquals(1, envelope.get("entity_version"));
         assertEquals(1, envelope.get("schema_version"));
+        JsonNode createdPayload = assertOutboxSnapshot("Created", 1);
+        assertEquals(version.validFrom(), createdPayload.get("valid_from").asText());
+        assertEquals(version.validTo(), createdPayload.get("valid_to").asText());
 
         // 7. Партиции и view сгенерированы
         List<String> partitions = jdbc.queryForList(
@@ -226,6 +326,9 @@ class EndToEndTest {
                 String.class));
         assertEquals(1, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM outbox_event WHERE event_type = 'Updated'", Integer.class));
+        JsonNode updatePayload = assertOutboxSnapshot("Updated", 2);
+        assertEquals(version.validFrom(), updatePayload.get("valid_from").asText());
+        assertEquals(version.validTo(), updatePayload.get("valid_to").asText());
 
         var latestEvents = outboxController.list("legal_entity", 1);
         assertEquals(1, latestEvents.size());
@@ -268,7 +371,37 @@ class EndToEndTest {
     }
 
     @Test
-    void futureUpdateClosesIntervalButDoesNotActivateVersion() {
+    void unknownAttributesAreRejectedOnCreateAndUpdate() {
+        var rejected = createRequestService.handle(new CreateRequest(
+                "erp", "unknown-create", "legal_entity",
+                Map.of("inn", "7707083893", "name_full", "ООО Ромашка",
+                        "legacy_field", "не описано в метамодели")));
+        assertEquals("REJECTED", rejected.result());
+        assertTrue(rejected.errors().contains("неизвестный атрибут: legacy_field"));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM record", Integer.class));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM outbox_event", Integer.class));
+
+        createRequestService.handle(new CreateRequest(
+                "erp", "known-create", "legal_entity",
+                Map.of("inn", "7707083893", "name_full", "ООО Ромашка")));
+        var error = assertThrows(ApiException.Unprocessable.class, () ->
+                transactions.executeWithoutResult(status -> updateRecordService.handle(
+                        "legal_entity", "LE-000001", new UpdateRequest(
+                                1, "erp", "unknown-update", "steward", "проверка схемы", null,
+                                Map.of("inn", "7707083893", "name_full", "ООО Ромашка",
+                                        "legacy_field", "не описано в метамодели")))));
+        assertTrue(error.getMessage().contains("неизвестный атрибут: legacy_field"));
+        var record = records.findByGoldenKey(1L, "LE-000001").orElseThrow();
+        assertEquals(1, records.findCurrentVersion(record).orElseThrow().version());
+        assertEquals(1, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM record_version WHERE record_id = ? AND entity_id = 1",
+                Integer.class, record.id()));
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM outbox_event WHERE event_type = 'Updated'", Integer.class));
+    }
+
+    @Test
+    void futureUpdateClosesIntervalButDoesNotActivateVersion() throws Exception {
         createRequestService.handle(new CreateRequest(
                 "erp", "req-1", "legal_entity",
                 Map.of("inn", "7707083893", "name_full", "ООО Ромашка")));
@@ -352,6 +485,11 @@ class EndToEndTest {
         assertEquals("1", jdbc.queryForObject(
                 "SELECT payload->>'entity_version' FROM outbox_event WHERE event_type = 'Updated'",
                 String.class));
+        JsonNode activationPayload = assertOutboxSnapshot("Updated", 2);
+        var activatedRecord = records.findByGoldenKey(1L, "LE-000001").orElseThrow();
+        var activatedVersion = records.findCurrentVersion(activatedRecord).orElseThrow();
+        assertEquals(activatedVersion.validFrom(), activationPayload.get("valid_from").asText());
+        assertEquals(activatedVersion.validTo(), activationPayload.get("valid_to").asText());
 
         assertEquals(0, activationService.activateDueVersions());
         assertEquals(1, jdbc.queryForObject(
@@ -473,5 +611,92 @@ class EndToEndTest {
                 WHERE record_id = ? AND entity_id = 1 AND version = 2
                 """,
                 String.class, record.id()));
+    }
+
+    @Test
+    void concurrentRetriesReturnOneLoggedResult() throws Exception {
+        CreateRequest request = new CreateRequest(
+                "erp", "concurrent-request", "legal_entity",
+                Map.of("inn", "7707083893", "name_full", "ООО Ромашка"));
+        List<CreateRequest> requests = new ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            requests.add(request);
+        }
+
+        List<CreateRequestService.CreateResponse> responses = runConcurrent(requests);
+
+        assertTrue(responses.stream().allMatch(response -> response.result().equals("OK_NEW")));
+        assertEquals(Set.of("LE-000001"), responses.stream()
+                .map(CreateRequestService.CreateResponse::golden_key).collect(java.util.stream.Collectors.toSet()));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM record", Integer.class));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM create_request_log", Integer.class));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM outbox_event", Integer.class));
+    }
+
+    @Test
+    void concurrentRequestsWithSameMatchKeyCreateOneRecord() throws Exception {
+        List<CreateRequest> requests = new ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            requests.add(new CreateRequest(
+                    "erp", "concurrent-match-" + i, "legal_entity",
+                    Map.of("inn", "7707083893", "name_full", "ООО Ромашка")));
+        }
+
+        List<CreateRequestService.CreateResponse> responses = runConcurrent(requests);
+
+        assertEquals(1, responses.stream().filter(response -> response.result().equals("OK_NEW")).count());
+        assertEquals(5, responses.stream().filter(response -> response.result().equals("OK_EXISTING")).count());
+        assertEquals(1, responses.stream()
+                .map(CreateRequestService.CreateResponse::golden_key).distinct().count());
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM record", Integer.class));
+        assertEquals(6, jdbc.queryForObject("SELECT COUNT(*) FROM create_request_log", Integer.class));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM outbox_event", Integer.class));
+    }
+
+    private JsonNode assertOutboxSnapshot(String eventType, int expectedVersion) throws Exception {
+        String json = jdbc.queryForObject(
+                "SELECT payload::text FROM outbox_event WHERE event_type = ?",
+                String.class, eventType);
+        JsonNode payload = mapper.readTree(json);
+        Set<String> fields = new HashSet<>();
+        payload.fieldNames().forEachRemaining(fields::add);
+        assertEquals(Set.of("golden_key", "version", "entity_version", "record_status",
+                "valid_from", "valid_to", "attributes"), fields);
+        assertEquals("LE-000001", payload.get("golden_key").asText());
+        assertEquals(expectedVersion, payload.get("version").asInt());
+        assertEquals(1, payload.get("entity_version").asInt());
+        assertEquals("active", payload.get("record_status").asText());
+        assertTrue(payload.get("attributes").isObject());
+        assertFalse(payload.get("valid_from").asText().isBlank());
+        assertFalse(payload.get("valid_to").asText().isBlank());
+        return payload;
+    }
+
+    private List<CreateRequestService.CreateResponse> runConcurrent(List<CreateRequest> requests)
+            throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(requests.size());
+        CountDownLatch ready = new CountDownLatch(requests.size());
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            List<Future<CreateRequestService.CreateResponse>> futures = new ArrayList<>();
+            for (CreateRequest request : requests) {
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    start.await();
+                    return transactions.execute(status -> createRequestService.handle(request));
+                }));
+            }
+            assertTrue(ready.await(10, TimeUnit.SECONDS));
+            start.countDown();
+            List<CreateRequestService.CreateResponse> responses = new ArrayList<>();
+            for (var future : futures) {
+                responses.add(future.get(20, TimeUnit.SECONDS));
+            }
+            return responses;
+        } finally {
+            start.countDown();
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
+        }
     }
 }

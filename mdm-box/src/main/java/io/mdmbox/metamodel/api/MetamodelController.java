@@ -3,6 +3,8 @@ package io.mdmbox.metamodel.api;
 import java.util.List;
 import java.util.Map;
 
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -35,25 +37,26 @@ public class MetamodelController {
     }
 
     @PostMapping
-    public Map<String, Object> createEntity(@RequestBody CreateEntityRequest req) {
+    public ResponseEntity<Map<String, Object>> createEntity(@RequestBody CreateEntityRequest req) {
         long id = service.createEntity(req.code(), req.name(), req.kind(), req.key_prefix());
-        return Map.of("id", id, "code", req.code());
+        return ResponseEntity.status(HttpStatus.CREATED).body(Map.of("id", id, "code", req.code()));
     }
 
     @PostMapping("/{code}/draft")
-    public Map<String, Object> createDraft(@PathVariable String code) {
-        return Map.of("version", service.createDraft(code));
+    public ResponseEntity<Map<String, Object>> createDraft(@PathVariable String code) {
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(Map.of("version", service.createDraft(code)));
     }
 
     @PostMapping("/{code}/attributes")
-    public Map<String, Object> addAttribute(@PathVariable String code,
-                                            @RequestBody AttributeRequest req) {
+    public ResponseEntity<Map<String, Object>> addAttribute(@PathVariable String code,
+                                                            @RequestBody AttributeRequest req) {
         service.addAttribute(code, new AttributeSpec(
                 req.code(), req.name(), req.data_type(),
                 req.required(), req.match_key(), req.unique_per_entity(), req.personal_data(),
                 toJson(req.ref_targets()), toJson(req.enum_options()),
                 req.composed_type(), toJson(req.validation())));
-        return Map.of("added", req.code());
+        return ResponseEntity.status(HttpStatus.CREATED).body(Map.of("added", req.code()));
     }
 
     @PostMapping("/{code}/publish")

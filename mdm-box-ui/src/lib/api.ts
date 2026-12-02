@@ -9,9 +9,9 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function request<T>(path: string, init?: RequestInit, acceptedErrorStatuses: number[] = []): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, init)
-  if (!response.ok) {
+  if (!response.ok && !acceptedErrorStatuses.includes(response.status)) {
     const text = await response.text()
     let message = text
     try {
@@ -133,7 +133,7 @@ export const api = {
   record: (entity: string, key: string, asOf?: string) => request<RecordData>(
     `/api/records/${encodeURIComponent(entity)}/${encodeURIComponent(key)}${asOf ? `?asOf=${encodeURIComponent(asOf)}` : ''}`),
   createRequest: (body: { source_system: string; source_request_id: string; entity_code: string; attributes: Record<string, unknown> }) =>
-    request<CreateResult>('/api/records/create-request', json('POST', body)),
+    request<CreateResult>('/api/records/create-request', json('POST', body), [422]),
   updateRecord: (entity: string, key: string, body: UpdateInput) =>
     request<UpdateResult>(`/api/records/${encodeURIComponent(entity)}/${encodeURIComponent(key)}`, json('PUT', body)),
   cancelVersion: (entity: string, key: string, version: number) => request<void>(
