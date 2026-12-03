@@ -1,7 +1,10 @@
 package io.mdmbox.records.store;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.TreeMap;
 
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
@@ -19,6 +22,12 @@ public class RecordRepository {
 
     public record VersionRow(long id, long recordId, long entityVersionId, int version,
                              String value, String validFrom, String validTo) {}
+
+    public record RecordListRow(long id, String goldenKey, String status, int version,
+                                String validFrom, String value) {}
+
+    public record VersionHistoryRow(int version, long entityVersionId, String validFrom, String validTo,
+                                    String author, String changeReason, String value) {}
 
     public record ActivationRow(long id, long entityId, long recordId, String entityCode,
                                 String goldenKey, int version, int entityVersion, String value,
@@ -154,6 +163,52 @@ public class RecordRepository {
                         rs.getString("record_status"), rs.getString("valid_from"), rs.getString("valid_to"),
                         rs.getString("source_system"), rs.getString("correlation_id")),
                 limit);
+    }
+
+    public List<RecordListRow> findRecords(long entityId, int limit, Long cursor, String status,
+                                           Map<String, String> attributeFilters) {
+        StringBuilder sql = new StringBuilder("""
+                SELECT r.id, r.golden_key, r.status, current.version, current.valid_from, current.value
+                FROM record r
+                JOIN record_version current
+                  ON current.id = r.current_version_id AND current.entity_id = r.entity_id
+                WHERE r.entity_id = ?
+                """);
+        List<Object> args = new ArrayList<>();
+        args.add(entityId);
+        if (cursor != null) {
+            sql.append(" AND r.id > ?");
+            args.add(cursor);
+        }
+        if (status != null) {
+            sql.append(" AND r.status = ?");
+            args.add(status);
+        }
+        for (var filter : new TreeMap<>(attributeFilters).entrySet()) {
+            sql.append(" AND current.value->>? = ?");
+            args.add(filter.getKey());
+            args.add(filter.getValue());
+        }
+        sql.append(" ORDER BY r.id ASC LIMIT ?");
+        args.add(limit);
+        return jdbc.query(sql.toString(), (rs, n) -> new RecordListRow(
+                rs.getLong("id"), rs.getString("golden_key"), rs.getString("status"),
+                rs.getInt("version"), rs.getString("valid_from"), rs.getString("value")), args.toArray());
+    }
+
+    public List<VersionHistoryRow> findVersionHistory(long entityId, long recordId) {
+        return jdbc.query(
+                """
+                SELECT version, entity_version_id, valid_from, valid_to, author, change_reason, value
+                FROM record_version
+                WHERE entity_id = ? AND record_id = ?
+                ORDER BY version DESC
+                """,
+                (rs, n) -> new VersionHistoryRow(
+                        rs.getInt("version"), rs.getLong("entity_version_id"),
+                        rs.getString("valid_from"), rs.getString("valid_to"),
+                        rs.getString("author"), rs.getString("change_reason"), rs.getString("value")),
+                entityId, recordId);
     }
 
     public Optional<RecordRow> findByGoldenKey(long entityId, String goldenKey) {

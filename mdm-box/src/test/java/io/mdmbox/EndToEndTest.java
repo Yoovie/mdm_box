@@ -660,6 +660,71 @@ class EndToEndTest {
     }
 
     @Test
+    void recordListUsesKeysetPaginationAndOnlyIndexedFilters() {
+        for (int i = 1; i <= 3; i++) {
+            createRequestService.handle(new CreateRequest(
+                    "erp", "list-" + i, "legal_entity",
+                    Map.of("inn", "770708389" + i, "name_full", "Организация " + i)));
+        }
+
+        var first = recordController.list("legal_entity", 2, null, null, Map.of());
+        assertEquals(2, first.items().size());
+        assertEquals(List.of("LE-000001", "LE-000002"),
+                first.items().stream().map(RecordController.RecordListItem::golden_key).toList());
+        assertNotNull(first.next_cursor());
+
+        var second = recordController.list("legal_entity", 2, first.next_cursor(), null, Map.of());
+        assertEquals(1, second.items().size());
+        assertEquals("LE-000003", second.items().get(0).golden_key());
+        assertNull(second.next_cursor());
+
+        var filtered = recordController.list(
+                "legal_entity", 50, null, null, Map.of("inn", "7707083892"));
+        assertEquals(1, filtered.items().size());
+        assertEquals("LE-000002", filtered.items().get(0).golden_key());
+        assertEquals("Организация 2", filtered.items().get(0).attributes().get("name_full").asText());
+
+        jdbc.update("UPDATE record SET status = 'archived' WHERE golden_key = 'LE-000003'");
+        assertEquals(1, recordController.list(
+                "legal_entity", 50, null, "archived", Map.of()).items().size());
+        assertEquals(3, recordController.list(
+                "legal_entity", 500, null, null, Map.of()).items().size());
+
+        var error = assertThrows(ApiException.class, () -> recordController.list(
+                "legal_entity", 50, null, null, Map.of("name_full", "Организация 1")));
+        assertEquals("атрибут не индексирован: name_full", error.getMessage());
+        assertThrows(ApiException.NotFound.class, () -> recordController.list(
+                "missing_entity", 50, null, null, Map.of()));
+    }
+
+    @Test
+    void versionsEndpointReturnsWholeHistoryIncludingFuture() {
+        createRequestService.handle(new CreateRequest(
+                "erp", "history-create", "legal_entity",
+                Map.of("inn", "7707083893", "name_full", "Версия 1")));
+        transactions.executeWithoutResult(status -> updateRecordService.handle(
+                "legal_entity", "LE-000001", new UpdateRequest(
+                        1, "erp", "history-current", "editor", "текущая версия", null,
+                        Map.of("inn", "7707083893", "name_full", "Версия 2"))));
+        transactions.executeWithoutResult(status -> updateRecordService.handle(
+                "legal_entity", "LE-000001", new UpdateRequest(
+                        2, "erp", "history-future", "planner", "будущая версия",
+                        OffsetDateTime.now().plusDays(3).toString(),
+                        Map.of("inn", "7707083893", "name_full", "Версия 3"))));
+
+        var history = recordController.versions("legal_entity", "LE-000001");
+
+        assertEquals(List.of(3, 2, 1), history.stream()
+                .map(RecordController.RecordVersionItem::version).toList());
+        assertEquals("Версия 3", history.get(0).attributes().get("name_full").asText());
+        assertEquals("planner", history.get(0).author());
+        assertEquals("будущая версия", history.get(0).change_reason());
+        assertTrue(history.stream().allMatch(version -> version.entity_version_id() == 1));
+        assertThrows(ApiException.NotFound.class, () -> recordController.versions(
+                "legal_entity", "LE-999999"));
+    }
+
+    @Test
     void contentPackNormalizesYamlAndPublishesAtomically() throws Exception {
         MockMultipartFile pack = contentPack(Map.of(
                 "manifest.yaml", """

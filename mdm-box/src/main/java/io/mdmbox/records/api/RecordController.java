@@ -2,7 +2,10 @@ package io.mdmbox.records.api;
 
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -22,6 +25,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import io.mdmbox.common.ApiException;
 import io.mdmbox.metamodel.store.MetamodelRepository;
+import io.mdmbox.metamodel.store.MetamodelRepository.AttributeRow;
 import io.mdmbox.metamodel.store.MetamodelRepository.EntityRow;
 import io.mdmbox.records.service.CreateRequestService;
 import io.mdmbox.records.service.CreateRequestService.CreateRequest;
@@ -30,12 +34,22 @@ import io.mdmbox.records.service.UpdateRecordService;
 import io.mdmbox.records.service.UpdateRecordService.UpdateRequest;
 import io.mdmbox.records.service.UpdateRecordService.UpdateResponse;
 import io.mdmbox.records.store.RecordRepository;
+import io.mdmbox.records.store.RecordRepository.RecordListRow;
 import io.mdmbox.records.store.RecordRepository.RecordRow;
 import io.mdmbox.records.store.RecordRepository.VersionRow;
 
 @RestController
 @RequestMapping("/api/records")
 public class RecordController {
+
+    private static final Set<String> LIST_PARAMETERS = Set.of("limit", "cursor", "status");
+
+    public record RecordListItem(String golden_key, String status, int version,
+                                 String valid_from, JsonNode attributes) {}
+    public record RecordListResponse(List<RecordListItem> items, Long next_cursor) {}
+    public record RecordVersionItem(int version, String valid_from, String valid_to,
+                                    long entity_version_id, String author, String change_reason,
+                                    JsonNode attributes) {}
 
     private final CreateRequestService createRequests;
     private final UpdateRecordService updateRecords;
@@ -80,6 +94,51 @@ public class RecordController {
         updateRecords.cancelScheduledVersion(entity, goldenKey, version);
     }
 
+    @GetMapping("/{entity}")
+    public RecordListResponse list(@PathVariable String entity,
+                                   @RequestParam(defaultValue = "50") int limit,
+                                   @RequestParam(required = false) Long cursor,
+                                   @RequestParam(required = false) String status,
+                                   @RequestParam Map<String, String> query) {
+        EntityRow entityRow = metamodel.findEntityByCode(entity)
+                .orElseThrow(() -> ApiException.notFound("сущность " + entity));
+        List<AttributeRow> schema = metamodel.findPublished(entityRow.id())
+                .map(version -> metamodel.attributesOf(version.id())).orElse(List.of());
+        Map<String, String> attributeFilters = new LinkedHashMap<>();
+        for (var parameter : query.entrySet()) {
+            if (LIST_PARAMETERS.contains(parameter.getKey())) {
+                continue;
+            }
+            boolean indexed = schema.stream().anyMatch(attribute -> attribute.code().equals(parameter.getKey())
+                    && (attribute.matchKey() || attribute.uniquePerEntity()));
+            if (!indexed) {
+                throw new ApiException("атрибут не индексирован: " + parameter.getKey());
+            }
+            attributeFilters.put(parameter.getKey(), parameter.getValue());
+        }
+        int effectiveLimit = Math.max(1, Math.min(limit, 200));
+        List<RecordListRow> rows = records.findRecords(entityRow.id(), effectiveLimit + 1, cursor,
+                status == null || status.isBlank() ? null : status, attributeFilters);
+        boolean hasMore = rows.size() > effectiveLimit;
+        List<RecordListRow> page = hasMore ? rows.subList(0, effectiveLimit) : rows;
+        List<RecordListItem> items = page.stream()
+                .map(row -> new RecordListItem(row.goldenKey(), row.status(), row.version(),
+                        row.validFrom(), readAttributes(row.value(), row.goldenKey())))
+                .toList();
+        Long nextCursor = hasMore ? page.get(page.size() - 1).id() : null;
+        return new RecordListResponse(items, nextCursor);
+    }
+
+    @GetMapping("/{entity}/{goldenKey}/versions")
+    public List<RecordVersionItem> versions(@PathVariable String entity, @PathVariable String goldenKey) {
+        RecordRow record = findRecord(entity, goldenKey);
+        return records.findVersionHistory(record.entityId(), record.id()).stream()
+                .map(version -> new RecordVersionItem(version.version(), version.validFrom(), version.validTo(),
+                        version.entityVersionId(), version.author(), version.changeReason(),
+                        readAttributes(version.value(), goldenKey)))
+                .toList();
+    }
+
     /** Текущая версия записи по golden key. */
     @GetMapping("/{entity}/{goldenKey}")
     public Map<String, Object> getCurrent(@PathVariable String entity,
@@ -116,12 +175,6 @@ public class RecordController {
     }
 
     private Map<String, Object> toResponse(RecordRow record, VersionRow version) {
-        JsonNode attributes;
-        try {
-            attributes = mapper.readTree(version.value());
-        } catch (Exception e) {
-            throw new ApiException("битый jsonb у записи " + record.goldenKey());
-        }
         return Map.of(
                 "golden_key", record.goldenKey(),
                 "record_status", record.status(),
@@ -129,6 +182,14 @@ public class RecordController {
                 "entity_version_id", version.entityVersionId(),
                 "valid_from", version.validFrom(),
                 "valid_to", version.validTo(),
-                "attributes", attributes);
+                "attributes", readAttributes(version.value(), record.goldenKey()));
+    }
+
+    private JsonNode readAttributes(String value, String goldenKey) {
+        try {
+            return mapper.readTree(value);
+        } catch (Exception e) {
+            throw new ApiException("битый jsonb у записи " + goldenKey);
+        }
     }
 }

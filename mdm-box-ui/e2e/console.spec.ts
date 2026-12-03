@@ -214,3 +214,98 @@ test('полный сценарий MDM на живом бэкенде', async (
   expect(notFound, 'HTTP 404').toEqual([])
   expect(failedRequests, 'Неудачные сетевые запросы').toEqual([])
 })
+
+
+test('keyset-список, фильтр и история одним запросом', async ({ page }) => {
+  const consoleErrors: string[] = []
+  const pageErrors: string[] = []
+  const versionRequests: string[] = []
+  const asOfRequests: string[] = []
+  page.on('console', message => { if (message.type() === 'error') consoleErrors.push(message.text()) })
+  page.on('pageerror', error => pageErrors.push(error.message))
+  page.on('request', request => {
+    if (request.url().endsWith('/versions')) versionRequests.push(request.url())
+    if (request.url().includes('asOf=')) asOfRequests.push(request.url())
+  })
+
+  const runId = Date.now().toString()
+  const entityCode = `ui_list_${runId}`
+  const backend = 'http://localhost:8080'
+  let response = await page.request.post(`${backend}/api/metamodel/entities`, {
+    data: { code: entityCode, name: 'Список E2E', kind: 'flat', key_prefix: 'UL' },
+  })
+  expect(response.status()).toBe(201)
+  response = await page.request.post(`${backend}/api/metamodel/entities/${entityCode}/attributes`, {
+    data: {
+      code: 'inn', name: 'ИНН', data_type: 'string', required: true, match_key: true,
+      unique_per_entity: true, personal_data: false, ref_targets: null, enum_options: null,
+      composed_type: null, validation: { regex: '^\\d{10}$' },
+    },
+  })
+  expect(response.status()).toBe(201)
+  response = await page.request.post(`${backend}/api/metamodel/entities/${entityCode}/attributes`, {
+    data: {
+      code: 'name_full', name: 'Наименование', data_type: 'string', required: true, match_key: false,
+      unique_per_entity: false, personal_data: false, ref_targets: null, enum_options: null,
+      composed_type: null, validation: null,
+    },
+  })
+  expect(response.status()).toBe(201)
+  response = await page.request.post(`${backend}/api/metamodel/entities/${entityCode}/publish`)
+  expect(response.status()).toBe(200)
+
+  let firstGoldenKey = ''
+  for (let index = 0; index < 26; index++) {
+    const inn = String(1000000000 + index)
+    response = await page.request.post(`${backend}/api/records/create-request`, {
+      data: {
+        source_system: 'e2e-list', source_request_id: `list-${runId}-${index}`,
+        entity_code: entityCode, attributes: { inn, name_full: `Организация ${index}` },
+      },
+    })
+    expect(response.status()).toBe(201)
+    if (index === 0) firstGoldenKey = (await response.json()).golden_key
+  }
+  response = await page.request.put(`${backend}/api/records/${entityCode}/${firstGoldenKey}`, {
+    data: {
+      expected_version: 1, source_system: 'e2e-list', correlation_id: `current-${runId}`,
+      author: 'editor', change_reason: 'Текущая версия',
+      attributes: { inn: '1000000000', name_full: 'Текущее наименование' },
+    },
+  })
+  expect(response.status()).toBe(200)
+  response = await page.request.put(`${backend}/api/records/${entityCode}/${firstGoldenKey}`, {
+    data: {
+      expected_version: 2, source_system: 'e2e-list', correlation_id: `future-${runId}`,
+      author: 'planner', change_reason: 'Будущая версия',
+      valid_from: new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString(),
+      attributes: { inn: '1000000000', name_full: 'Будущее наименование' },
+    },
+  })
+  expect(response.status()).toBe(200)
+
+  await page.goto('/records')
+  await page.getByLabel('Сущность', { exact: true }).selectOption(entityCode)
+  await page.getByLabel('Размер страницы').selectOption('25')
+  await expect(page.locator('tbody tr')).toHaveCount(25)
+  await expect(page.getByText('Показано: 25', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Загрузить ещё' }).click()
+  await expect(page.locator('tbody tr')).toHaveCount(26)
+  await expect(page.getByText('Показано: 26', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Загрузить ещё' })).toHaveCount(0)
+
+  await page.getByLabel('ИНН (inn)', { exact: true }).fill('1000000000')
+  await page.getByRole('button', { name: 'Применить фильтры' }).click()
+  await expect(page.locator('tbody tr')).toHaveCount(1)
+  await expect(page.getByRole('cell', { name: firstGoldenKey, exact: true })).toBeVisible()
+
+  await page.getByRole('cell', { name: firstGoldenKey, exact: true }).click()
+  await expect(page.getByRole('heading', { name: firstGoldenKey, exact: true })).toBeVisible()
+  await expect(page.getByText('Таймлайн версий', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Отменить будущую версию' })).toBeVisible()
+  await expect.poll(() => versionRequests.length).toBe(1)
+  expect(versionRequests).toHaveLength(1)
+  expect(asOfRequests).toEqual([])
+  expect(consoleErrors).toEqual([])
+  expect(pageErrors).toEqual([])
+})

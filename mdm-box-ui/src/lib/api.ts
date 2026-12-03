@@ -81,6 +81,32 @@ export interface RecordData {
   valid_to: string
   attributes: Record<string, unknown>
 }
+export interface RecordListItem {
+  golden_key: string
+  status: string
+  version: number
+  valid_from: string
+  attributes: Record<string, unknown>
+}
+export interface RecordListPage {
+  items: RecordListItem[]
+  next_cursor: number | null
+}
+export interface RecordListParams {
+  limit: number
+  cursor?: string | null
+  status?: string
+  filters?: Record<string, string>
+}
+export interface RecordVersionData {
+  version: number
+  valid_from: string
+  valid_to: string
+  entity_version_id: number
+  author: string | null
+  change_reason: string | null
+  attributes: Record<string, unknown>
+}
 export interface CreateResult {
   result: 'OK_NEW' | 'OK_EXISTING' | 'REJECTED'
   golden_key: string | null
@@ -153,8 +179,17 @@ export const api = {
   addAttribute: (code: string, body: AttributeInput) =>
     request<{ added: string }>(`/api/metamodel/entities/${code}/attributes`, json('POST', body)),
   publish: (code: string) => request<{ published_version: number }>(`/api/metamodel/entities/${code}/publish`, json('POST', {})),
+  records: (entity: string, params: RecordListParams) => {
+    const query = new URLSearchParams({ limit: String(params.limit) })
+    if (params.cursor) query.set('cursor', params.cursor)
+    if (params.status) query.set('status', params.status)
+    for (const [code, value] of Object.entries(params.filters || {})) query.set(code, value)
+    return request<RecordListPage>(`/api/records/${encodeURIComponent(entity)}?${query}`)
+  },
   record: (entity: string, key: string, asOf?: string) => request<RecordData>(
     `/api/records/${encodeURIComponent(entity)}/${encodeURIComponent(key)}${asOf ? `?asOf=${encodeURIComponent(asOf)}` : ''}`),
+  recordVersions: (entity: string, key: string) => request<RecordVersionData[]>(
+    `/api/records/${encodeURIComponent(entity)}/${encodeURIComponent(key)}/versions`),
   createRequest: (body: { source_system: string; source_request_id: string; entity_code: string; attributes: Record<string, unknown> }) =>
     request<CreateResult>('/api/records/create-request', json('POST', body), [422]),
   updateRecord: (entity: string, key: string, body: UpdateInput) =>

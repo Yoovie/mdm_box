@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Search } from 'lucide-react'
 import { api, ApiError, type RecordData } from '@/lib/api'
 import { dateValue, formatDate } from '@/lib/utils'
@@ -7,24 +7,13 @@ import { PageHeader } from '@/components/Layout'
 import { Button } from '@/components/ui/button'
 import { Input, Label, Select, Textarea } from '@/components/ui/input'
 import { Panel, PanelContent, PanelDescription, PanelHeader, PanelTitle } from '@/components/ui/panel'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Badge } from '@/components/ui/badge'
 import { Empty, ErrorAlert, Loading, SuccessAlert } from '@/components/ui/alert'
+import { cn } from '@/lib/utils'
 
 function errorText(error: unknown) { return error instanceof Error ? error.message : 'Неизвестная ошибка' }
-
-async function loadTimeline(entity: string, key: string) {
-  const versions = new Map<number, RecordData>()
-  let cursor = await api.record(entity, key, '9999-12-31T00:00:00Z')
-  versions.set(cursor.version, cursor)
-  while (cursor.version > 1) {
-    const previousInstant = new Date(dateValue(cursor.valid_from).getTime() - 1).toISOString()
-    const previous = await api.record(entity, key, previousInstant)
-    if (versions.has(previous.version) || previous.version >= cursor.version) break
-    versions.set(previous.version, previous)
-    cursor = previous
-  }
-  return [...versions.values()].sort((a, b) => b.version - a.version)
-}
+function valueText(value: unknown) { return typeof value === 'object' ? JSON.stringify(value) : String(value ?? '—') }
 
 export function RecordsPage() {
   const queryClient = useQueryClient()
@@ -32,6 +21,10 @@ export function RecordsPage() {
   const [entity, setEntity] = useState('')
   const [goldenKey, setGoldenKey] = useState('')
   const [search, setSearch] = useState<{ entity: string; key: string } | null>(null)
+  const [status, setStatus] = useState('')
+  const [pageSize, setPageSize] = useState(50)
+  const [filterInputs, setFilterInputs] = useState<Record<string, string>>({})
+  const [filters, setFilters] = useState<Record<string, string>>({})
   const [mode, setMode] = useState<'current' | 'asOf'>('current')
   const [asOf, setAsOf] = useState('')
   const [attributes, setAttributes] = useState('{}')
@@ -42,8 +35,20 @@ export function RecordsPage() {
   useEffect(() => {
     if (entities.data?.length) setEntity(value => value || entities.data[0].code)
   }, [entities.data])
+
+  const description = useQuery({ queryKey: ['entity', entity], queryFn: () => api.entity(entity), enabled: Boolean(entity) })
+  const indexedAttributes = description.data?.published?.attributes.filter(attribute => attribute.match_key || attribute.unique_per_entity) || []
+  const list = useInfiniteQuery({
+    queryKey: ['records', entity, status, pageSize, filters],
+    queryFn: ({ pageParam }) => api.records(entity, { limit: pageSize, cursor: pageParam, status, filters }),
+    initialPageParam: null as string | null,
+    getNextPageParam: lastPage => lastPage.next_cursor === null ? undefined : String(lastPage.next_cursor),
+    enabled: Boolean(entity),
+  })
+  const rows = list.data?.pages.flatMap(page => page.items) || []
+
   const current = useQuery({ queryKey: ['record-current', search?.entity, search?.key], queryFn: () => api.record(search!.entity, search!.key), enabled: Boolean(search) })
-  const timeline = useQuery({ queryKey: ['record-timeline', search?.entity, search?.key], queryFn: () => loadTimeline(search!.entity, search!.key), enabled: Boolean(search) })
+  const timeline = useQuery({ queryKey: ['record-timeline', search?.entity, search?.key], queryFn: () => api.recordVersions(search!.entity, search!.key), enabled: Boolean(search) })
   const asOfQuery = useQuery({
     queryKey: ['record-as-of', search?.entity, search?.key, asOf],
     queryFn: () => api.record(search!.entity, search!.key, new Date(asOf).toISOString()),
@@ -52,6 +57,7 @@ export function RecordsPage() {
   useEffect(() => { if (current.data) setAttributes(JSON.stringify(current.data.attributes, null, 2)) }, [current.data])
 
   function invalidate() {
+    void queryClient.invalidateQueries({ queryKey: ['records'] })
     void queryClient.invalidateQueries({ queryKey: ['record-current', search?.entity, search?.key] })
     void queryClient.invalidateQueries({ queryKey: ['record-timeline', search?.entity, search?.key] })
     void queryClient.invalidateQueries({ queryKey: ['record-as-of'] })
@@ -68,6 +74,17 @@ export function RecordsPage() {
     onError: error => { setFormError(errorText(error)); setNotice('') },
   })
 
+  function selectEntity(value: string) {
+    setEntity(value); setSearch(null); setGoldenKey(''); setFilters({}); setFilterInputs({})
+    setStatus(''); setFormError(''); setNotice(''); setMode('current')
+  }
+  function openRecord(key: string) {
+    setGoldenKey(key); setSearch({ entity, key }); setMode('current'); setFormError(''); setNotice('')
+  }
+  function submitFilters(event: FormEvent) {
+    event.preventDefault(); setFormError(''); setNotice(''); setSearch(null)
+    setFilters(Object.fromEntries(Object.entries(filterInputs).map(([code, value]) => [code, value.trim()]).filter(([, value]) => value)))
+  }
   function submitSearch(event: FormEvent) {
     event.preventDefault(); setFormError(''); setNotice('')
     if (!entity) return setFormError('Выберите сущность')
@@ -90,37 +107,63 @@ export function RecordsPage() {
 
   const displayed = mode === 'current' ? current.data : asOfQuery.data
   const displayedError = mode === 'current' ? current.error : asOfQuery.error
-  return <><PageHeader title="Записи" description="Поиск по golden key, valid-time история и версионированное редактирование" />
+  return <><PageHeader title="Записи" description="Список записей, valid-time история и версионированное редактирование" />
     <div className="space-y-5 p-6">
-      <Panel><PanelContent><form onSubmit={submitSearch} className="grid grid-cols-[260px_1fr_auto] items-end gap-3">
-        <div><Label htmlFor="record-entity">Сущность</Label><Select id="record-entity" value={entity} onChange={e => setEntity(e.target.value)}><option value="">Выберите сущность</option>{entities.data?.map(item => <option key={item.code} value={item.code}>{item.code}</option>)}</Select></div>
-        <div><Label htmlFor="golden-key">Golden key</Label><Input id="golden-key" className="mono" value={goldenKey} onChange={e => setGoldenKey(e.target.value)} placeholder="LE-000001" /></div>
-        <Button type="submit"><Search className="h-4 w-4" />Найти</Button>
-      </form></PanelContent></Panel>
+      {entities.error && <ErrorAlert>{errorText(entities.error)}</ErrorAlert>}
+      <Panel><PanelContent className="grid grid-cols-[280px_1fr] items-end gap-4">
+        <div><Label htmlFor="record-entity">Сущность</Label><Select id="record-entity" value={entity} disabled={entities.isLoading} onChange={event => selectEntity(event.target.value)}><option value="">Выберите сущность</option>{entities.data?.map(item => <option key={item.code} value={item.code}>{item.code}</option>)}</Select></div>
+        <form onSubmit={submitSearch} className="grid grid-cols-[1fr_auto] items-end gap-3"><div><Label htmlFor="golden-key">Golden key</Label><Input id="golden-key" className="mono" value={goldenKey} onChange={event => setGoldenKey(event.target.value)} placeholder="LE-000001" /></div><Button type="submit"><Search className="h-4 w-4" />Найти</Button></form>
+      </PanelContent></Panel>
+
+      {entity && <Panel><PanelHeader><PanelTitle>Фильтры списка</PanelTitle><PanelDescription>Равенство по атрибутам с match key или unique; фильтр по golden key находится выше.</PanelDescription></PanelHeader><PanelContent>
+        {description.isLoading ? <Loading label="Загрузка схемы…" /> : description.error ? <ErrorAlert>{errorText(description.error)}</ErrorAlert> : <form onSubmit={submitFilters} className="space-y-4">
+          <div className="grid grid-cols-4 gap-3"><div><Label htmlFor="record-status">Статус</Label><Select id="record-status" value={status} onChange={event => { setStatus(event.target.value); setSearch(null) }}><option value="">Все статусы</option><option value="active">active</option><option value="archived">archived</option><option value="merged_away">merged_away</option></Select></div>
+            <div><Label htmlFor="record-page-size">Размер страницы</Label><Select id="record-page-size" value={pageSize} onChange={event => { setPageSize(Number(event.target.value)); setSearch(null) }}><option value={25}>25</option><option value={50}>50</option><option value={100}>100</option></Select></div>
+            {indexedAttributes.map(attribute => <div key={attribute.code}><Label htmlFor={`filter-${attribute.code}`}>{attribute.name} ({attribute.code})</Label><Input id={`filter-${attribute.code}`} className="mono" value={filterInputs[attribute.code] || ''} onChange={event => setFilterInputs({ ...filterInputs, [attribute.code]: event.target.value })} /></div>)}</div>
+          {!description.data?.published && <Empty>Сущность ещё не опубликована; атрибутные фильтры недоступны</Empty>}
+          {description.data?.published && !indexedAttributes.length && <p className="text-xs text-muted-foreground">В published-схеме нет индексированных атрибутов.</p>}
+          <Button type="submit">Применить фильтры</Button>
+        </form>}
+      </PanelContent></Panel>}
+
       {formError && <ErrorAlert>{update.error instanceof ApiError && update.error.status === 409 ? <><strong>Конфликт версии (409).</strong><br /></> : null}{formError}</ErrorAlert>}
       {notice && <SuccessAlert>{notice}</SuccessAlert>}
-      {!search ? <Empty>Укажите сущность и golden key записи</Empty> : current.isLoading ? <Loading label="Поиск записи…" /> : current.error ? <ErrorAlert>{errorText(current.error)}</ErrorAlert> : current.data && <>
+
+      {entity && <Panel><PanelHeader><div className="flex items-center justify-between"><div><PanelTitle>Записи сущности</PanelTitle><PanelDescription>Сортировка по числовому ID; выберите строку для редактирования.</PanelDescription></div><span className="text-xs text-muted-foreground">Показано: {rows.length}</span></div></PanelHeader><PanelContent className="p-0">
+        {list.isLoading ? <div className="p-4"><Loading label="Загрузка записей…" /></div> : list.error ? <div className="p-4"><ErrorAlert>{errorText(list.error)}</ErrorAlert></div> : !rows.length ? <Empty>Записи не найдены</Empty> : <>
+          <Table><TableHeader><TableRow><TableHead>Golden key</TableHead><TableHead>Статус</TableHead><TableHead>Версия</TableHead><TableHead>valid_from</TableHead>{indexedAttributes.map(attribute => <TableHead key={attribute.code}>{attribute.code}</TableHead>)}</TableRow></TableHeader><TableBody>
+            {rows.map(row => <TableRow key={row.golden_key} onClick={() => openRecord(row.golden_key)} className={cn('cursor-pointer', search?.key === row.golden_key && 'bg-slate-100 hover:bg-slate-100')}><TableCell className="mono font-semibold">{row.golden_key}</TableCell><TableCell><Badge variant={row.status === 'active' ? 'success' : 'secondary'}>{row.status}</Badge></TableCell><TableCell className="mono">v{row.version}</TableCell><TableCell className="mono text-xs">{formatDate(row.valid_from)}</TableCell>{indexedAttributes.map(attribute => <TableCell key={attribute.code} className="mono max-w-56 break-all text-xs">{valueText(row.attributes[attribute.code])}</TableCell>)}</TableRow>)}
+          </TableBody></Table>
+          <div className="flex items-center justify-between border-t px-4 py-3"><span className="text-xs text-muted-foreground">Показано {rows.length} записей</span>{list.hasNextPage && <Button variant="outline" onClick={() => void list.fetchNextPage()} disabled={list.isFetchingNextPage}>{list.isFetchingNextPage ? 'Загрузка…' : 'Загрузить ещё'}</Button>}</div>
+        </>}
+      </PanelContent></Panel>}
+
+      {search && (current.isLoading ? <Loading label="Поиск записи…" /> : current.error ? <ErrorAlert>{errorText(current.error)}</ErrorAlert> : current.data && <>
         <Panel><PanelHeader className="flex-row items-center justify-between space-y-0"><div><PanelTitle className="mono text-base">{current.data.golden_key}</PanelTitle><PanelDescription>{search.entity}</PanelDescription></div><div className="flex items-center gap-2"><Badge variant={current.data.record_status === 'active' ? 'success' : 'secondary'}>{current.data.record_status}</Badge><Badge variant="outline">текущая v{current.data.version}</Badge></div></PanelHeader>
           <PanelContent className="space-y-4">
             <div className="flex items-end gap-3 border-b pb-4"><div className="flex rounded-md border bg-slate-50 p-1"><Button size="sm" variant={mode === 'current' ? 'default' : 'ghost'} onClick={() => setMode('current')}>Текущая</Button><Button size="sm" variant={mode === 'asOf' ? 'default' : 'ghost'} onClick={() => setMode('asOf')}>На момент</Button></div>
-              {mode === 'asOf' && <div><Label htmlFor="as-of">Дата и время</Label><Input id="as-of" type="datetime-local" value={asOf} onChange={e => setAsOf(e.target.value)} /></div>}</div>
-            {mode === 'asOf' && !asOf ? <Empty>Выберите дату и время для чтения записи</Empty> : mode === 'asOf' && asOfQuery.isLoading ? <Loading label="Чтение valid-time…" /> : displayedError ? <ErrorAlert>{errorText(displayedError)}</ErrorAlert> : displayed && <div className="grid grid-cols-[1fr_320px] gap-5">
-              <div><h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Атрибуты · v{displayed.version}</h3><dl className="divide-y rounded-md border bg-white">{Object.entries(displayed.attributes).map(([key, value]) => <div key={key} className="grid grid-cols-[180px_1fr] px-3 py-2"><dt className="mono text-slate-500">{key}</dt><dd className="mono break-all">{typeof value === 'object' ? JSON.stringify(value) : String(value)}</dd></div>)}</dl></div>
-              <div className="space-y-2 text-xs"><div className="flex justify-between"><span className="text-muted-foreground">Версия записи</span><span className="mono">{displayed.version}</span></div><div className="flex justify-between"><span className="text-muted-foreground">Метамодель ID</span><span className="mono">{displayed.entity_version_id}</span></div><div><span className="text-muted-foreground">valid_from</span><div className="mono mt-1">{formatDate(displayed.valid_from)}</div></div><div><span className="text-muted-foreground">valid_to</span><div className="mono mt-1">{formatDate(displayed.valid_to)}</div></div></div>
-            </div>}
+              {mode === 'asOf' && <div><Label htmlFor="as-of">Дата и время</Label><Input id="as-of" type="datetime-local" value={asOf} onChange={event => setAsOf(event.target.value)} /></div>}</div>
+            {mode === 'asOf' && !asOf ? <Empty>Выберите дату и время для чтения записи</Empty> : mode === 'asOf' && asOfQuery.isLoading ? <Loading label="Чтение valid-time…" /> : displayedError ? <ErrorAlert>{errorText(displayedError)}</ErrorAlert> : displayed && <RecordAttributes record={displayed} />}
           </PanelContent></Panel>
         <div className="grid grid-cols-[1fr_400px] gap-5">
           <Panel><PanelHeader><PanelTitle>Редактирование · полный снапшот</PanelTitle><PanelDescription>expected_version автоматически установлен в текущую v{current.data.version}</PanelDescription></PanelHeader><PanelContent><form onSubmit={submitUpdate} className="space-y-3">
-            <div><Label htmlFor="record-attributes">Attributes JSON</Label><Textarea id="record-attributes" className="min-h-44" value={attributes} onChange={e => setAttributes(e.target.value)} /></div>
-            <div className="grid grid-cols-2 gap-3"><div><Label htmlFor="edit-source">Source system</Label><Input id="edit-source" value={edit.sourceSystem} onChange={e => setEdit({ ...edit, sourceSystem: e.target.value })} /></div><div><Label htmlFor="edit-correlation">Correlation ID</Label><Input id="edit-correlation" className="mono" value={edit.correlationId} onChange={e => setEdit({ ...edit, correlationId: e.target.value })} /></div>
-              <div><Label htmlFor="edit-author">Автор</Label><Input id="edit-author" value={edit.author} onChange={e => setEdit({ ...edit, author: e.target.value })} /></div><div><Label htmlFor="edit-valid-from">valid_from (необязательно)</Label><Input id="edit-valid-from" type="datetime-local" value={edit.validFrom} onChange={e => setEdit({ ...edit, validFrom: e.target.value })} /></div></div>
-            <div><Label htmlFor="edit-reason">Причина изменения</Label><Input id="edit-reason" value={edit.reason} onChange={e => setEdit({ ...edit, reason: e.target.value })} placeholder="Обязательна для исправления задним числом" /></div>
+            <div><Label htmlFor="record-attributes">Attributes JSON</Label><Textarea id="record-attributes" className="min-h-44" value={attributes} onChange={event => setAttributes(event.target.value)} /></div>
+            <div className="grid grid-cols-2 gap-3"><div><Label htmlFor="edit-source">Source system</Label><Input id="edit-source" value={edit.sourceSystem} onChange={event => setEdit({ ...edit, sourceSystem: event.target.value })} /></div><div><Label htmlFor="edit-correlation">Correlation ID</Label><Input id="edit-correlation" className="mono" value={edit.correlationId} onChange={event => setEdit({ ...edit, correlationId: event.target.value })} /></div>
+              <div><Label htmlFor="edit-author">Автор</Label><Input id="edit-author" value={edit.author} onChange={event => setEdit({ ...edit, author: event.target.value })} /></div><div><Label htmlFor="edit-valid-from">valid_from (необязательно)</Label><Input id="edit-valid-from" type="datetime-local" value={edit.validFrom} onChange={event => setEdit({ ...edit, validFrom: event.target.value })} /></div></div>
+            <div><Label htmlFor="edit-reason">Причина изменения</Label><Input id="edit-reason" value={edit.reason} onChange={event => setEdit({ ...edit, reason: event.target.value })} placeholder="Обязательна для исправления задним числом" /></div>
             <div className="flex items-center justify-between"><span className="mono text-xs text-muted-foreground">expected_version = {current.data.version}</span><Button type="submit" disabled={update.isPending}>{update.isPending ? 'Сохранение…' : 'Сохранить новую версию'}</Button></div>
           </form></PanelContent></Panel>
-          <Panel><PanelHeader><PanelTitle>Таймлайн версий</PanelTitle><PanelDescription>Current и будущие версии; история восстанавливается через as-of.</PanelDescription></PanelHeader><PanelContent>
-            {timeline.isLoading ? <Loading label="Загрузка истории…" /> : timeline.error ? <ErrorAlert>{errorText(timeline.error)}</ErrorAlert> : !timeline.data?.length ? <Empty>Версии не найдены</Empty> : <div className="relative space-y-3 before:absolute before:bottom-3 before:left-[5px] before:top-3 before:w-px before:bg-slate-200">{timeline.data.map(version => <div key={version.version} className="relative pl-5"><span className="absolute left-0 top-3 h-[11px] w-[11px] rounded-full border-2 border-white bg-slate-500 ring-1 ring-slate-400" /><div className="rounded-md border bg-white p-3"><div className="flex items-center justify-between"><span className="mono font-semibold">v{version.version}</span><div className="flex gap-1">{version.version === current.data.version && <Badge variant="success">текущая</Badge>}{version.version > current.data.version && <Badge variant="warning">будущая</Badge>}</div></div><div className="mono mt-2 text-[11px] text-slate-600">{formatDate(version.valid_from)} → {formatDate(version.valid_to)}</div>{version.version > current.data.version && <Button className="mt-3 w-full" size="sm" variant="outline" onClick={() => cancel.mutate(version.version)} disabled={cancel.isPending}>Отменить будущую версию</Button>}</div></div>)}</div>}
+          <Panel><PanelHeader><PanelTitle>Таймлайн версий</PanelTitle><PanelDescription>Current, история и будущие версии.</PanelDescription></PanelHeader><PanelContent>
+            {timeline.isLoading ? <Loading label="Загрузка истории…" /> : timeline.error ? <ErrorAlert>{errorText(timeline.error)}</ErrorAlert> : !timeline.data?.length ? <Empty>Версии не найдены</Empty> : <div className="relative space-y-3 before:absolute before:bottom-3 before:left-[5px] before:top-3 before:w-px before:bg-slate-200">{timeline.data.map(version => <div key={version.version} className="relative pl-5"><span className="absolute left-0 top-3 h-[11px] w-[11px] rounded-full border-2 border-white bg-slate-500 ring-1 ring-slate-400" /><div className="rounded-md border bg-white p-3"><div className="flex items-center justify-between"><span className="mono font-semibold">v{version.version}</span><div className="flex gap-1">{version.version === current.data.version && <Badge variant="success">текущая</Badge>}{version.version > current.data.version && <Badge variant="warning">будущая</Badge>}</div></div><div className="mono mt-2 text-[11px] text-slate-600">{formatDate(version.valid_from)} → {formatDate(version.valid_to)}</div>{version.author && <div className="mt-2 text-xs text-muted-foreground">{version.author}{version.change_reason ? ` · ${version.change_reason}` : ''}</div>}{version.version > current.data.version && <Button className="mt-3 w-full" size="sm" variant="outline" onClick={() => cancel.mutate(version.version)} disabled={cancel.isPending}>Отменить будущую версию</Button>}</div></div>)}</div>}
           </PanelContent></Panel>
         </div>
-      </>}
+      </>)}
     </div></>
+}
+
+function RecordAttributes({ record }: { record: RecordData }) {
+  return <div className="grid grid-cols-[1fr_320px] gap-5">
+    <div><h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Атрибуты · v{record.version}</h3><dl className="divide-y rounded-md border bg-white">{Object.entries(record.attributes).map(([key, value]) => <div key={key} className="grid grid-cols-[180px_1fr] px-3 py-2"><dt className="mono text-slate-500">{key}</dt><dd className="mono break-all">{valueText(value)}</dd></div>)}</dl></div>
+    <div className="space-y-2 text-xs"><div className="flex justify-between"><span className="text-muted-foreground">Версия записи</span><span className="mono">{record.version}</span></div><div className="flex justify-between"><span className="text-muted-foreground">Метамодель ID</span><span className="mono">{record.entity_version_id}</span></div><div><span className="text-muted-foreground">valid_from</span><div className="mono mt-1">{formatDate(record.valid_from)}</div></div><div><span className="text-muted-foreground">valid_to</span><div className="mono mt-1">{formatDate(record.valid_to)}</div></div></div>
+  </div>
 }

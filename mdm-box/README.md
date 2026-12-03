@@ -136,9 +136,21 @@ curl -X DELETE localhost:8080/api/records/legal_entity/LE-000001/versions/2
 5. **Читаем** (ADR-006):
 
 ```bash
+curl 'localhost:8080/api/records/legal_entity?limit=50&status=active'
+curl 'localhost:8080/api/records/legal_entity?limit=50&inn=7707083893'
+curl 'localhost:8080/api/records/legal_entity?limit=50&cursor=123'
 curl localhost:8080/api/records/legal_entity/LE-000001
 curl 'localhost:8080/api/records/legal_entity/LE-000001?asOf=2026-03-01T00:00:00Z'
+curl localhost:8080/api/records/legal_entity/LE-000001/versions
 ```
+
+Список сортируется по числовому `record.id ASC` и использует keyset-пагинацию без `OFFSET`
+и `COUNT(*)`: `limit` по умолчанию 50, значения больше 200 молча урезаются до 200,
+`cursor` — `next_cursor` предыдущего ответа. Ответ содержит `items` и `next_cursor: null`
+на последней странице. Атрибутные фильтры передаются прямыми query-параметрами и работают
+только на равенство по `match_key`/`unique_per_entity`; для остальных возвращается 400
+`атрибут не индексирован: <code>`. `/versions` возвращает всю историю, включая будущие
+версии, по `version DESC`.
 
 6. **События** Created/Updated лежат в `outbox_event` (конверт по ADR-007).
 Payload всегда содержит полный снапшот: `golden_key`, `version`, `entity_version`,
