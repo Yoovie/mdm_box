@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
@@ -19,6 +20,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import javax.sql.DataSource;
 
@@ -38,6 +41,7 @@ import io.mdmbox.common.ApiException;
 import io.mdmbox.integration.outbox.OutboxController;
 import io.mdmbox.integration.outbox.OutboxService;
 import io.mdmbox.metamodel.generation.GenerationService;
+import io.mdmbox.metamodel.service.ContentPackService;
 import io.mdmbox.metamodel.service.MetamodelService;
 import io.mdmbox.metamodel.service.MetamodelService.AttributeSpec;
 import io.mdmbox.metamodel.store.MetamodelRepository;
@@ -60,6 +64,7 @@ import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
 class EndToEndTest {
 
     private MetamodelService metamodelService;
+    private ContentPackService contentPackService;
     private CreateRequestService createRequestService;
     private CsvImportService csvImportService;
     private UpdateRecordService updateRecordService;
@@ -89,7 +94,8 @@ class EndToEndTest {
         records = new RecordRepository(jdbc);
         OutboxService outbox = new OutboxService(jdbc, mapper);
         outboxController = new OutboxController(jdbc, mapper);
-        metamodelService = new MetamodelService(metamodelRepo, new GenerationService(jdbc));
+        metamodelService = new MetamodelService(metamodelRepo, new GenerationService(jdbc), mapper);
+        contentPackService = new ContentPackService(metamodelService, metamodelRepo, mapper);
         RecordValidator validator = new RecordValidator(mapper);
         createRequestService = new CreateRequestService(
                 jdbc, mapper, metamodelRepo, records, outbox, validator);
@@ -651,6 +657,138 @@ class EndToEndTest {
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM record", Integer.class));
         assertEquals(6, jdbc.queryForObject("SELECT COUNT(*) FROM create_request_log", Integer.class));
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM outbox_event", Integer.class));
+    }
+
+    @Test
+    void contentPackNormalizesYamlAndPublishesAtomically() throws Exception {
+        MockMultipartFile pack = contentPack(Map.of(
+                "manifest.yaml", """
+                        pack: test-pack
+                        version: 1.0
+                        contents: [shared.yaml, organization.yaml, account.yaml]
+                        """,
+                "shared.yaml", """
+                        shared_types:
+                          - code: address
+                            name: Адрес
+                            fields:
+                              - code: city
+                                name: Город
+                                data_type: string
+                                required: true
+                        """,
+                "organization.yaml", """
+                        entity:
+                          code: organization
+                          name: Организация
+                          kind: flat
+                          key_prefix: OR
+                          match_keys: [inn]
+                          attributes:
+                            - code: inn
+                              name: ИНН
+                              data_type: string
+                              required: true
+                              unique_per_entity: true
+                              validation:
+                                - {type: regex, pattern: '^\\d{10}$'}
+                                - {type: checksum, algorithm: inn10}
+                            - code: legal_address
+                              name: Адрес
+                              data_type: composed
+                              composed_type: address
+                            - code: status
+                              name: Статус
+                              data_type: enum
+                              enum_options: [active, archived]
+                        """,
+                "account.yaml", """
+                        entity:
+                          code: account
+                          name: Учётная запись
+                          kind: flat
+                          key_prefix: AC
+                          attributes:
+                            - code: organization_ref
+                              name: Организация
+                              data_type: ref
+                              ref_targets: [organization]
+                              required: true
+                        """));
+
+        var report = transactions.execute(status -> contentPackService.importPack(pack));
+
+        assertNotNull(report);
+        assertEquals("test-pack", report.pack());
+        assertEquals("1.0", report.version());
+        assertEquals(1, report.shared_types());
+        assertEquals(2, report.entities());
+        assertTrue(report.warnings().stream().anyMatch(warning -> warning.contains("checksum")));
+        assertEquals(2, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM entity_version ev JOIN entity e ON e.id = ev.entity_id "
+                        + "WHERE e.code IN ('organization', 'account') AND ev.status = 'published'",
+                Integer.class));
+        assertTrue(jdbc.queryForObject(
+                "SELECT match_key FROM attribute a JOIN entity_version ev ON ev.id = a.entity_version_id "
+                        + "JOIN entity e ON e.id = ev.entity_id WHERE e.code = 'organization' AND a.code = 'inn'",
+                Boolean.class));
+        JsonNode validation = mapper.readTree(jdbc.queryForObject(
+                "SELECT a.validation::text FROM attribute a JOIN entity_version ev ON ev.id = a.entity_version_id "
+                        + "JOIN entity e ON e.id = ev.entity_id WHERE e.code = 'organization' AND a.code = 'inn'",
+                String.class));
+        assertEquals("^\\d{10}$", validation.get("regex").asText());
+        assertEquals("checksum", validation.get("rules").get(1).get("type").asText());
+        assertEquals("[\"organization\"]", jdbc.queryForObject(
+                "SELECT a.ref_targets::text FROM attribute a JOIN entity_version ev ON ev.id = a.entity_version_id "
+                        + "JOIN entity e ON e.id = ev.entity_id WHERE e.code = 'account'",
+                String.class));
+    }
+
+    @Test
+    void contentPackRejectsUnknownReferenceAndRollsBackWholePack() throws Exception {
+        MockMultipartFile pack = contentPack(Map.of(
+                "manifest.yaml", """
+                        pack: broken-pack
+                        version: 1
+                        contents: [shared.yaml, broken.yaml]
+                        """,
+                "shared.yaml", """
+                        shared_types:
+                          - {code: contact, name: Контакт, fields: [
+                              {code: email, name: Email, data_type: string}]}
+                        """,
+                "broken.yaml", """
+                        entity:
+                          code: broken_entity
+                          name: Битая сущность
+                          key_prefix: BR
+                          attributes:
+                            - code: target
+                              name: Цель
+                              data_type: ref
+                              ref_targets: [missing_entity]
+                        """));
+
+        var error = assertThrows(ApiException.class, () -> transactions.executeWithoutResult(
+                status -> contentPackService.importPack(pack)));
+
+        assertTrue(error.getMessage().contains("несуществующую сущность: missing_entity"));
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM entity WHERE code = 'broken_entity'", Integer.class));
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM shared_type WHERE code = 'contact'", Integer.class));
+    }
+
+    private MockMultipartFile contentPack(Map<String, String> files) throws Exception {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
+            for (var file : files.entrySet()) {
+                zip.putNextEntry(new ZipEntry(file.getKey()));
+                zip.write(file.getValue().getBytes(StandardCharsets.UTF_8));
+                zip.closeEntry();
+            }
+        }
+        return new MockMultipartFile("file", "content-pack.zip", "application/zip", bytes.toByteArray());
     }
 
     private JsonNode assertOutboxSnapshot(String eventType, int expectedVersion) throws Exception {

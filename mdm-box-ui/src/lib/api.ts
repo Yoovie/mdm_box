@@ -33,18 +33,35 @@ export interface Entity {
   code: string
   name: string
   kind: string
-  keyPrefix: string
+  key_prefix: string
   status: string
 }
 export interface Attribute {
   id: number
   code: string
   name: string
-  dataType: string
+  data_type: string
   required: boolean
-  matchKey: boolean
-  uniquePerEntity: boolean
+  match_key: boolean
+  unique_per_entity: boolean
+  personal_data: boolean
+  ref_targets: string | null
+  enum_options: string | null
+  composed_type: string | null
   validation: string | null
+  deprecated: boolean
+}
+export interface SharedType {
+  code: string
+  name: string
+  fields: string
+}
+export interface ContentPackReport {
+  pack: string
+  version: string
+  shared_types: number
+  entities: number
+  warnings: string[]
 }
 export interface EntityVersion {
   version: number
@@ -123,6 +140,12 @@ export interface UpdateInput {
 
 export const api = {
   entities: () => request<Entity[]>('/api/metamodel/entities'),
+  sharedTypes: () => request<SharedType[]>('/api/metamodel/shared-types'),
+  importContentPack: (file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    return request<ContentPackReport>('/api/metamodel/content-pack', { method: 'POST', body: form })
+  },
   entity: (code: string) => request<EntityDescription>(`/api/metamodel/entities/${encodeURIComponent(code)}`),
   createEntity: (body: { code: string; name: string; kind: string; key_prefix: string }) =>
     request<{ id: number; code: string }>('/api/metamodel/entities', json('POST', body)),

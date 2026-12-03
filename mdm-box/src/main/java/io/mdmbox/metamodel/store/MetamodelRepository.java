@@ -21,6 +21,8 @@ public class MetamodelRepository {
 
     public record VersionRow(long id, long entityId, int version, String status) {}
 
+    public record SharedTypeRow(String code, String name, String fields) {}
+
     public record AttributeRow(long id, String code, String name, String dataType,
                                boolean required, boolean matchKey, boolean uniquePerEntity,
                                boolean personalData, String refTargets, String enumOptions,
@@ -32,6 +34,9 @@ public class MetamodelRepository {
 
     private static final RowMapper<VersionRow> VERSION_MAPPER = (rs, n) -> new VersionRow(
             rs.getLong("id"), rs.getLong("entity_id"), rs.getInt("version"), rs.getString("status"));
+
+    private static final RowMapper<SharedTypeRow> SHARED_TYPE_MAPPER = (rs, n) -> new SharedTypeRow(
+            rs.getString("code"), rs.getString("name"), rs.getString("fields"));
 
     private static final RowMapper<AttributeRow> ATTRIBUTE_MAPPER = (rs, n) -> new AttributeRow(
             rs.getLong("id"), rs.getString("code"), rs.getString("name"),
@@ -61,6 +66,20 @@ public class MetamodelRepository {
 
     public List<EntityRow> listEntities() {
         return jdbc.query("SELECT * FROM entity ORDER BY code", ENTITY_MAPPER);
+    }
+
+    public void insertSharedType(String code, String name, String fields) {
+        jdbc.update("INSERT INTO shared_type (code, name, fields) VALUES (?, ?, ?::jsonb)",
+                code, name, fields);
+    }
+
+    public boolean sharedTypeExists(String code) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM shared_type WHERE code = ?)", Boolean.class, code));
+    }
+
+    public List<SharedTypeRow> listSharedTypes() {
+        return jdbc.query("SELECT * FROM shared_type ORDER BY code", SHARED_TYPE_MAPPER);
     }
 
     /** Новая draft-версия = max(version) + 1. Атрибуты не копируем — состав новой

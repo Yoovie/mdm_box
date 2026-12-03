@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { createZip } from './support/zip'
 
 const localDateTime = (date: Date) => {
   const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
@@ -23,12 +24,28 @@ test('полный сценарий MDM на живом бэкенде', async (
 
   const runId = Date.now().toString()
   const entityCode = `ui_vendor_${runId}`
+  const targetEntity = `ui_target_${runId}`
+  const sharedType = `ui_address_${runId}`
   const sourceSystem = 'e2e-ui'
   const requestId = `e2e-create-${runId}`
   const attributes = { external_id: 'E2E001', display_name: 'Исходное наименование' }
 
   await page.goto('/metamodel')
   await expect(page.getByRole('heading', { name: 'Метамодель', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Загрузить контент-пак' }).click()
+  await page.getByLabel('ZIP-архив').setInputFiles({
+    name: 'content-pack.zip',
+    mimeType: 'application/zip',
+    buffer: createZip({
+      'manifest.yaml': `pack: ui-e2e-${runId}\nversion: 1\ncontents: [shared.yaml, target.yaml]\n`,
+      'shared.yaml': `shared_types:\n  - code: ${sharedType}\n    name: Адрес E2E\n    fields:\n      - {code: city, name: Город, data_type: string, required: true}\n`,
+      'target.yaml': `entity:\n  code: ${targetEntity}\n  name: Цель ссылки E2E\n  kind: flat\n  key_prefix: UT\n  match_keys: [code]\n  attributes:\n    - {code: code, name: Код, data_type: string, required: true, unique_per_entity: true}\n`,
+    }),
+  })
+  await page.getByRole('button', { name: 'Импортировать пакет' }).click()
+  await expect(page.getByText(`Контент-пак ui-e2e-${runId} загружен`)).toBeVisible()
+  await expect(page.getByText(targetEntity, { exact: true }).first()).toBeVisible()
+
   await page.getByRole('button', { name: 'Новая сущность' }).click()
   await page.getByLabel('Код', { exact: true }).fill(entityCode)
   await page.getByLabel('Название', { exact: true }).fill('Поставщик E2E')
@@ -52,6 +69,27 @@ test('полный сценарий MDM на живом бэкенде', async (
   await page.getByLabel('Required', { exact: true }).check()
   await page.getByRole('button', { name: 'Добавить атрибут', exact: true }).click()
   await expect(page.getByText('display_name', { exact: true }).first()).toBeVisible()
+
+  await page.getByLabel('Код', { exact: true }).fill('vendor_status')
+  await page.getByLabel('Название', { exact: true }).fill('Статус поставщика')
+  await page.getByLabel('Тип', { exact: true }).selectOption('enum')
+  await page.getByLabel('Варианты enum').fill('active, archived')
+  await page.getByRole('button', { name: 'Добавить атрибут', exact: true }).click()
+  await expect(page.getByText('vendor_status', { exact: true }).first()).toBeVisible()
+
+  await page.getByLabel('Код', { exact: true }).fill('target_ref')
+  await page.getByLabel('Название', { exact: true }).fill('Связанная сущность')
+  await page.getByLabel('Тип', { exact: true }).selectOption('ref')
+  await page.getByLabel('Целевые сущности').selectOption([targetEntity])
+  await page.getByRole('button', { name: 'Добавить атрибут', exact: true }).click()
+  await expect(page.getByText('target_ref', { exact: true }).first()).toBeVisible()
+
+  await page.getByLabel('Код', { exact: true }).fill('address')
+  await page.getByLabel('Название', { exact: true }).fill('Адрес')
+  await page.getByLabel('Тип', { exact: true }).selectOption('composed')
+  await page.getByLabel('Составной тип').selectOption(sharedType)
+  await page.getByRole('button', { name: 'Добавить атрибут', exact: true }).click()
+  await expect(page.getByText('address', { exact: true }).first()).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('metamodel-draft.png'), fullPage: true })
 
   await page.getByRole('button', { name: 'Опубликовать', exact: true }).click()

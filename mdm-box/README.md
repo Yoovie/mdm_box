@@ -55,6 +55,21 @@ view `v_legal_entity`. Имена объектов ограничены 63 ба�
 `generated_object`; при новой публикации устаревшие match/unique-индексы удаляются,
 а партиции и последовательности сохраняются.
 
+Эталонный контент-пак из `MDM. Контент-пак/` загружается ZIP-архивом с `manifest.yaml`:
+
+```bash
+(cd '../MDM. Контент-пак' && zip -q /tmp/mdm-content-pack.zip ./*.yaml)
+curl -X POST localhost:8080/api/metamodel/content-pack -F file=@/tmp/mdm-content-pack.zip
+curl localhost:8080/api/metamodel/shared-types
+```
+
+Файлы обрабатываются в порядке манифеста, shared types создаются первыми, затем все сущности,
+их атрибуты и публикации. Импорт атомарен: неизвестный `ref_targets`, `composed_type` или ошибка
+YAML откатывает весь пакет. Списочные YAML-правила `validation` нормализуются в JSON-объект
+с `regex` и исходным `rules`. Неисполняемые правила (например, checksum), `default` и constraints
+не скрываются: они перечисляются в `warnings` отчёта. Доступные shared types возвращаются
+отдельным read-only API.
+
 2. **Системы создают записи только через create-request** (ADR-005):
 
 ```bash
@@ -136,6 +151,7 @@ curl 'localhost:8080/api/outbox?entity=legal_entity&limit=100'
 
 Релей в Kafka — итерация 2 (ADR-020).
 
+Все JSON-запросы и ответы используют `snake_case` (`spring.jackson.property-naming-strategy=SNAKE_CASE`).
 Ошибки API используют 400 для некорректного запроса (включая malformed `asOf`),
 404 для отсутствующих сущностей/записей/версий, 409 для конфликтов состояния и дублей
 атрибутов, 422 для ошибок валидации атрибутов записи.
@@ -156,4 +172,4 @@ src/test/java/    миграционный и сквозной тесты (embed
 
 - Статусная модель версий записей (ADR-006)
 - Merged + tombstone (ADR-008), релей outbox в Kafka (ADR-020)
-- Загрузчик контент-пака (`MDM. Контент-пак/`, ADR-027)
+- Исполнение checksum/default/constraints из контент-пака и вложенная валидация composed

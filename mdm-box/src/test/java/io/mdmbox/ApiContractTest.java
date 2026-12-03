@@ -7,22 +7,29 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
+import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.PropertyNamingStrategies;
 
 import io.mdmbox.common.ApiException;
 import io.mdmbox.metamodel.api.MetamodelController;
 import io.mdmbox.metamodel.service.MetamodelService;
 import io.mdmbox.metamodel.store.MetamodelRepository;
+import io.mdmbox.metamodel.store.MetamodelRepository.AttributeRow;
+import io.mdmbox.metamodel.store.MetamodelRepository.EntityRow;
 import io.mdmbox.records.api.RecordController;
 import io.mdmbox.records.service.CreateRequestService;
 import io.mdmbox.records.service.CreateRequestService.CreateResponse;
@@ -44,12 +51,14 @@ class ApiContractTest {
         updateRecords = mock(UpdateRecordService.class);
         metamodelRepository = mock(MetamodelRepository.class);
         metamodelService = mock(MetamodelService.class);
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = new ObjectMapper()
+                .setPropertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE);
+        var converter = new MappingJackson2HttpMessageConverter(mapper);
         recordsMvc = MockMvcBuilders.standaloneSetup(new RecordController(
                 createRequests, updateRecords, mock(RecordRepository.class),
-                metamodelRepository, mapper)).build();
+                metamodelRepository, mapper)).setMessageConverters(converter).build();
         metamodelMvc = MockMvcBuilders.standaloneSetup(
-                new MetamodelController(metamodelService, mapper)).build();
+                new MetamodelController(metamodelService, mapper)).setMessageConverters(converter).build();
     }
 
     @Test
@@ -74,6 +83,25 @@ class ApiContractTest {
         recordsMvc.perform(get("/api/records/legal_entity/LE-000001")
                         .param("asOf", "not-a-date"))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void metamodelResponsesUseSnakeCase() throws Exception {
+        EntityRow entity = new EntityRow(1, "legal_entity", "Юридическое лицо", "flat", "LE", "active");
+        AttributeRow attribute = new AttributeRow(1, "inn", "ИНН", "string", true, true, true,
+                false, null, null, null, "{\"regex\":\"^\\\\d{10}$\"}", false);
+        when(metamodelService.describe("legal_entity")).thenReturn(Map.of(
+                "entity", entity,
+                "published", Map.of("version", 1, "attributes", List.of(attribute))));
+
+        metamodelMvc.perform(get("/api/metamodel/entities/legal_entity"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.entity.key_prefix").value("LE"))
+                .andExpect(jsonPath("$.entity.keyPrefix").doesNotExist())
+                .andExpect(jsonPath("$.published.attributes[0].data_type").value("string"))
+                .andExpect(jsonPath("$.published.attributes[0].match_key").value(true))
+                .andExpect(jsonPath("$.published.attributes[0].unique_per_entity").value(true))
+                .andExpect(jsonPath("$.published.attributes[0].dataType").doesNotExist());
     }
 
     @Test

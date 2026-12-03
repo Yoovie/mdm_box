@@ -1,6 +1,7 @@
 package io.mdmbox.metamodel.service;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -10,11 +11,15 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
 import io.mdmbox.common.ApiException;
 import io.mdmbox.metamodel.generation.GenerationService;
 import io.mdmbox.metamodel.store.MetamodelRepository;
 import io.mdmbox.metamodel.store.MetamodelRepository.AttributeRow;
 import io.mdmbox.metamodel.store.MetamodelRepository.EntityRow;
+import io.mdmbox.metamodel.store.MetamodelRepository.SharedTypeRow;
 import io.mdmbox.metamodel.store.MetamodelRepository.VersionRow;
 
 /**
@@ -32,10 +37,12 @@ public class MetamodelService {
 
     private final MetamodelRepository repo;
     private final GenerationService generation;
+    private final ObjectMapper mapper;
 
-    public MetamodelService(MetamodelRepository repo, GenerationService generation) {
+    public MetamodelService(MetamodelRepository repo, GenerationService generation, ObjectMapper mapper) {
         this.repo = repo;
         this.generation = generation;
+        this.mapper = mapper;
     }
 
     @Transactional
@@ -126,6 +133,11 @@ public class MetamodelService {
         return repo.listEntities();
     }
 
+    @Transactional(readOnly = true)
+    public List<SharedTypeRow> sharedTypes() {
+        return repo.listSharedTypes();
+    }
+
     private void validateSpec(AttributeSpec spec) {
         if (!ENTITY_CODE.matcher(spec.code()).matches()) {
             throw new ApiException("code атрибута должен быть ^[a-z][a-z0-9_]{0,49}$: " + spec.code());
@@ -134,14 +146,45 @@ public class MetamodelService {
             throw new ApiException("неизвестный data_type: " + spec.dataType()
                     + "; допустимые: " + DATA_TYPES);
         }
-        if ("enum".equals(spec.dataType()) && spec.enumOptions() == null) {
-            throw new ApiException("для enum нужен enum_options");
+        if ("enum".equals(spec.dataType())) {
+            List<String> options = jsonStrings(spec.enumOptions(), "enum_options");
+            if (options.isEmpty() || options.stream().anyMatch(String::isBlank)) {
+                throw new ApiException("для enum нужен непустой enum_options без пустых значений");
+            }
         }
-        if ("ref".equals(spec.dataType()) && spec.refTargets() == null) {
-            throw new ApiException("для ref нужен ref_targets (список кодов сущностей)");
+        if ("ref".equals(spec.dataType())) {
+            List<String> targets = jsonStrings(spec.refTargets(), "ref_targets");
+            if (targets.isEmpty()) {
+                throw new ApiException("для ref нужен непустой ref_targets (список кодов сущностей)");
+            }
+            if (new HashSet<>(targets).size() != targets.size()) {
+                throw new ApiException("ref_targets не должен содержать дубликаты");
+            }
+            for (String target : targets) {
+                if (repo.findEntityByCode(target).isEmpty()) {
+                    throw new ApiException("ref_targets ссылается на несуществующую сущность: " + target);
+                }
+            }
         }
-        if ("composed".equals(spec.dataType()) && spec.composedType() == null) {
-            throw new ApiException("для composed нужен composed_type (код shared_type)");
+        if ("composed".equals(spec.dataType())) {
+            if (spec.composedType() == null || spec.composedType().isBlank()) {
+                throw new ApiException("для composed нужен composed_type (код shared_type)");
+            }
+            if (!repo.sharedTypeExists(spec.composedType())) {
+                throw new ApiException("composed_type ссылается на несуществующий shared_type: "
+                        + spec.composedType());
+            }
+        }
+    }
+
+    private List<String> jsonStrings(String json, String field) {
+        if (json == null) {
+            throw new ApiException("для атрибута нужен " + field);
+        }
+        try {
+            return mapper.readValue(json, new TypeReference<>() {});
+        } catch (Exception e) {
+            throw new ApiException(field + " должен быть JSON-массивом строк");
         }
     }
 
