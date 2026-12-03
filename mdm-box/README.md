@@ -45,6 +45,7 @@ curl -X POST localhost:8080/api/metamodel/entities/legal_entity/attributes \
        "validation": {"regex": "^\\d{10}$"}}'
 
 curl -X POST localhost:8080/api/metamodel/entities/legal_entity/publish
+curl localhost:8080/api/metamodel/entities/legal_entity/versions
 ```
 
 Публикация в той же транзакции генерирует физику (ADR-003): партиции
@@ -68,7 +69,13 @@ curl localhost:8080/api/metamodel/shared-types
 YAML откатывает весь пакет. Списочные YAML-правила `validation` нормализуются в JSON-объект
 с `regex` и исходным `rules`. Неисполняемые правила (например, checksum), `default` и constraints
 не скрываются: они перечисляются в `warnings` отчёта. Доступные shared types возвращаются
-отдельным read-only API.
+отдельным read-only API. Поле `multiple: true` поддерживается и в YAML, и в API атрибутов.
+В эталонном пакете `phone_typed` описывает тип и номер телефона; `legal_entity.phones` и
+`person.phones` — множественные composed-атрибуты этого типа.
+
+`key_prefix` и `name` сущности уникальны. Конфликт возвращает 409 и код сущности, которая
+уже использует префикс или название. `/versions` возвращает полную историю схемы по
+`version DESC`: статус, время публикации и атрибуты каждой версии.
 
 2. **Системы создают записи только через create-request** (ADR-005):
 
@@ -87,7 +94,10 @@ curl -X POST localhost:8080/api/records/create-request \
 Повторы request ID и запросы с одинаковыми match-ключами сериализуются advisory locks,
 поэтому параллельные create-request не создают дубли. Атрибуты, отсутствующие в
 published-схеме, отклоняются с ошибкой `неизвестный атрибут: <code>`; это же правило
-действует при обновлении и CSV-импорте.
+действует при обновлении и CSV-импорте. Для `multiple=true` значение должно быть массивом,
+каждый элемент проверяется по типу, enum и regex; для немножественного атрибута массив
+запрещён. Composed-объекты валидируются рекурсивно по `shared_type.fields`: проверяются
+обязательность, типы, regex, enum и отсутствие неизвестных полей на каждом уровне.
 
 3. **Импортируем CSV** в adoption-режиме через тот же create-request:
 
@@ -165,8 +175,8 @@ curl 'localhost:8080/api/outbox?entity=legal_entity&limit=100'
 
 Все JSON-запросы и ответы используют `snake_case` (`spring.jackson.property-naming-strategy=SNAKE_CASE`).
 Ошибки API используют 400 для некорректного запроса (включая malformed `asOf`),
-404 для отсутствующих сущностей/записей/версий, 409 для конфликтов состояния и дублей
-атрибутов, 422 для ошибок валидации атрибутов записи.
+404 для отсутствующих сущностей/записей/версий, 409 для конфликтов состояния, дублей
+атрибутов и занятых имени/префикса сущности, 422 для ошибок валидации атрибутов записи.
 
 ## Структура
 
@@ -184,4 +194,4 @@ src/test/java/    миграционный и сквозной тесты (embed
 
 - Статусная модель версий записей (ADR-006)
 - Merged + tombstone (ADR-008), релей outbox в Kafka (ADR-020)
-- Исполнение checksum/default/constraints из контент-пака и вложенная валидация composed
+- Исполнение checksum/default/constraints из контент-пака

@@ -1,5 +1,6 @@
 package io.mdmbox.metamodel.service;
 
+import java.time.OffsetDateTime;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -56,9 +57,19 @@ public class MetamodelService {
         repo.findEntityByCode(code).ifPresent(e -> {
             throw ApiException.conflict("сущность уже существует: " + code);
         });
-        long entityId = repo.insertEntity(code, name, kind == null ? "flat" : kind, keyPrefix);
-        repo.createDraftVersion(entityId); // первая draft-версия — сразу
-        return entityId;
+        repo.findEntityByKeyPrefix(keyPrefix).ifPresent(e -> {
+            throw ApiException.conflict("префикс '" + keyPrefix + "' уже используется сущностью " + e.code());
+        });
+        repo.findEntityByName(name).ifPresent(e -> {
+            throw ApiException.conflict("название уже используется сущностью " + e.code());
+        });
+        try {
+            long entityId = repo.insertEntity(code, name, kind == null ? "flat" : kind, keyPrefix);
+            repo.createDraftVersion(entityId); // первая draft-версия — сразу
+            return entityId;
+        } catch (DataIntegrityViolationException e) {
+            throw ApiException.conflict("код, префикс или название сущности уже используются");
+        }
     }
 
     /** Создать следующую draft-версию (после публикации предыдущей). */
@@ -85,7 +96,8 @@ public class MetamodelService {
         try {
             repo.insertAttribute(draft.id(), spec.code(), spec.name(), spec.dataType(),
                     spec.required(), spec.matchKey(), spec.uniquePerEntity(), spec.personalData(),
-                    spec.refTargets(), spec.enumOptions(), spec.composedType(), spec.validation());
+                    spec.multiple(), spec.refTargets(), spec.enumOptions(), spec.composedType(),
+                    spec.validation());
         } catch (DataIntegrityViolationException e) {
             throw ApiException.conflict("атрибут уже существует в draft: " + spec.code());
         }
@@ -136,6 +148,15 @@ public class MetamodelService {
     @Transactional(readOnly = true)
     public List<SharedTypeRow> sharedTypes() {
         return repo.listSharedTypes();
+    }
+
+    @Transactional(readOnly = true)
+    public List<EntityVersionHistory> versions(String entityCode) {
+        EntityRow entity = entityOrThrow(entityCode);
+        return repo.listVersions(entity.id()).stream()
+                .map(version -> new EntityVersionHistory(version.version(), version.status(),
+                        version.publishedAt(), repo.attributesOf(version.id())))
+                .toList();
     }
 
     private void validateSpec(AttributeSpec spec) {
@@ -193,9 +214,12 @@ public class MetamodelService {
                 .orElseThrow(() -> ApiException.notFound("сущность " + code));
     }
 
+    public record EntityVersionHistory(int version, String status, OffsetDateTime publishedAt,
+                                       List<AttributeRow> attributes) {}
+
     /** Входная спецификация атрибута (jsonb-поля — сырым json-текстом). */
     public record AttributeSpec(String code, String name, String dataType,
                                 boolean required, boolean matchKey, boolean uniquePerEntity,
-                                boolean personalData, String refTargets, String enumOptions,
-                                String composedType, String validation) {}
+                                boolean personalData, boolean multiple, String refTargets,
+                                String enumOptions, String composedType, String validation) {}
 }

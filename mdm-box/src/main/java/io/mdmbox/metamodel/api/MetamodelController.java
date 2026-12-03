@@ -17,6 +17,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.mdmbox.common.ApiException;
 import io.mdmbox.metamodel.service.MetamodelService;
 import io.mdmbox.metamodel.service.MetamodelService.AttributeSpec;
+import io.mdmbox.metamodel.service.MetamodelService.EntityVersionHistory;
 import io.mdmbox.metamodel.store.MetamodelRepository.EntityRow;
 
 @RestController
@@ -53,7 +54,7 @@ public class MetamodelController {
                                                             @RequestBody AttributeRequest req) {
         service.addAttribute(code, new AttributeSpec(
                 req.code(), req.name(), req.data_type(),
-                req.required(), req.match_key(), req.unique_per_entity(), req.personal_data(),
+                req.required(), req.match_key(), req.unique_per_entity(), req.personal_data(), req.multiple(),
                 toJson(req.ref_targets()), toJson(req.enum_options()),
                 req.composed_type(), toJson(req.validation())));
         return ResponseEntity.status(HttpStatus.CREATED).body(Map.of("added", req.code()));
@@ -62,6 +63,11 @@ public class MetamodelController {
     @PostMapping("/{code}/publish")
     public Map<String, Object> publish(@PathVariable String code) {
         return Map.of("published_version", service.publish(code));
+    }
+
+    @GetMapping("/{code}/versions")
+    public List<EntityVersionHistory> versions(@PathVariable String code) {
+        return service.versions(code);
     }
 
     @GetMapping("/{code}")
@@ -84,7 +90,7 @@ public class MetamodelController {
 
     public record AttributeRequest(String code, String name, String data_type,
                                    boolean required, boolean match_key,
-                                   boolean unique_per_entity, boolean personal_data,
+                                   boolean unique_per_entity, boolean personal_data, boolean multiple,
                                    List<String> ref_targets, List<String> enum_options,
                                    String composed_type, Map<String, Object> validation) {}
 }

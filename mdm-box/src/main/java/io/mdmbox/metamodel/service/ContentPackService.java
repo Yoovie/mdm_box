@@ -35,7 +35,7 @@ public class ContentPackService {
             "code", "name", "kind", "key_prefix", "description", "match_keys", "attributes", "constraints");
     private static final Set<String> ATTRIBUTE_FIELDS = Set.of(
             "code", "name", "data_type", "required", "match_key", "unique_per_entity",
-            "personal_data", "ref_targets", "enum_options", "composed_type", "validation", "default");
+            "personal_data", "multiple", "ref_targets", "enum_options", "composed_type", "validation", "default");
 
     private final MetamodelService metamodel;
     private final MetamodelRepository repo;
@@ -182,6 +182,8 @@ public class ContentPackService {
                         && bool(source.get("unique_per_entity"), path + "." + code + ".unique_per_entity"),
                 source.containsKey("personal_data")
                         && bool(source.get("personal_data"), path + "." + code + ".personal_data"),
+                source.containsKey("multiple")
+                        && bool(source.get("multiple"), path + "." + code + ".multiple"),
                 refTargets, enumOptions, composedType, validation);
     }
 
@@ -224,7 +226,8 @@ public class ContentPackService {
     private AttributeSpec toSpec(NormalizedAttribute attribute) {
         return new AttributeSpec(attribute.code(), attribute.name(), attribute.dataType(),
                 attribute.required(), attribute.matchKey(), attribute.uniquePerEntity(), attribute.personalData(),
-                toJson(attribute.refTargets()), toJson(attribute.enumOptions()), attribute.composedType(),
+                attribute.multiple(), toJson(attribute.refTargets()), toJson(attribute.enumOptions()),
+                attribute.composedType(),
                 toJson(attribute.validation()));
     }
 
@@ -235,6 +238,7 @@ public class ContentPackService {
         result.put("data_type", attribute.dataType());
         result.put("required", attribute.required());
         result.put("personal_data", attribute.personalData());
+        result.put("multiple", attribute.multiple());
         if (attribute.refTargets() != null) result.put("ref_targets", attribute.refTargets());
         if (attribute.enumOptions() != null) result.put("enum_options", attribute.enumOptions());
         if (attribute.composedType() != null) result.put("composed_type", attribute.composedType());
@@ -406,6 +410,7 @@ public class ContentPackService {
 
     private record NormalizedAttribute(String code, String name, String dataType, boolean required,
                                        boolean matchKey, boolean uniquePerEntity, boolean personalData,
-                                       List<String> refTargets, List<String> enumOptions, String composedType,
+                                       boolean multiple, List<String> refTargets, List<String> enumOptions,
+                                       String composedType,
                                        Map<String, Object> validation) {}
 }

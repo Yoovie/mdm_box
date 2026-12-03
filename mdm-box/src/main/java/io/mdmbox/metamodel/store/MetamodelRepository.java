@@ -1,7 +1,6 @@
 package io.mdmbox.metamodel.store;
 
-import java.sql.ResultSet;
-import java.sql.SQLException;
+import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
 
@@ -19,21 +18,24 @@ public class MetamodelRepository {
     public record EntityRow(long id, String code, String name, String kind,
                             String keyPrefix, String status) {}
 
-    public record VersionRow(long id, long entityId, int version, String status) {}
+    public record VersionRow(long id, long entityId, int version, String status,
+                             OffsetDateTime publishedAt) {}
 
     public record SharedTypeRow(String code, String name, String fields) {}
 
     public record AttributeRow(long id, String code, String name, String dataType,
                                boolean required, boolean matchKey, boolean uniquePerEntity,
-                               boolean personalData, String refTargets, String enumOptions,
-                               String composedType, String validation, boolean deprecated) {}
+                               boolean personalData, boolean multiple, String refTargets,
+                               String enumOptions, String composedType, String validation,
+                               boolean deprecated) {}
 
     private static final RowMapper<EntityRow> ENTITY_MAPPER = (rs, n) -> new EntityRow(
             rs.getLong("id"), rs.getString("code"), rs.getString("name"),
             rs.getString("kind"), rs.getString("key_prefix"), rs.getString("status"));
 
     private static final RowMapper<VersionRow> VERSION_MAPPER = (rs, n) -> new VersionRow(
-            rs.getLong("id"), rs.getLong("entity_id"), rs.getInt("version"), rs.getString("status"));
+            rs.getLong("id"), rs.getLong("entity_id"), rs.getInt("version"), rs.getString("status"),
+            rs.getObject("published_at", OffsetDateTime.class));
 
     private static final RowMapper<SharedTypeRow> SHARED_TYPE_MAPPER = (rs, n) -> new SharedTypeRow(
             rs.getString("code"), rs.getString("name"), rs.getString("fields"));
@@ -41,7 +43,7 @@ public class MetamodelRepository {
     private static final RowMapper<AttributeRow> ATTRIBUTE_MAPPER = (rs, n) -> new AttributeRow(
             rs.getLong("id"), rs.getString("code"), rs.getString("name"),
             rs.getString("data_type"), rs.getBoolean("required"), rs.getBoolean("match_key"),
-            rs.getBoolean("unique_per_entity"), rs.getBoolean("personal_data"),
+            rs.getBoolean("unique_per_entity"), rs.getBoolean("personal_data"), rs.getBoolean("multiple"),
             rs.getString("ref_targets"), rs.getString("enum_options"),
             rs.getString("composed_type"), rs.getString("validation"), rs.getBoolean("deprecated"));
 
@@ -64,6 +66,17 @@ public class MetamodelRepository {
         return rows.stream().findFirst();
     }
 
+    public Optional<EntityRow> findEntityByKeyPrefix(String keyPrefix) {
+        List<EntityRow> rows = jdbc.query(
+                "SELECT * FROM entity WHERE key_prefix = ?", ENTITY_MAPPER, keyPrefix);
+        return rows.stream().findFirst();
+    }
+
+    public Optional<EntityRow> findEntityByName(String name) {
+        List<EntityRow> rows = jdbc.query("SELECT * FROM entity WHERE name = ?", ENTITY_MAPPER, name);
+        return rows.stream().findFirst();
+    }
+
     public List<EntityRow> listEntities() {
         return jdbc.query("SELECT * FROM entity ORDER BY code", ENTITY_MAPPER);
     }
@@ -76,6 +89,12 @@ public class MetamodelRepository {
     public boolean sharedTypeExists(String code) {
         return Boolean.TRUE.equals(jdbc.queryForObject(
                 "SELECT EXISTS (SELECT 1 FROM shared_type WHERE code = ?)", Boolean.class, code));
+    }
+
+    public Optional<SharedTypeRow> findSharedType(String code) {
+        List<SharedTypeRow> rows = jdbc.query(
+                "SELECT * FROM shared_type WHERE code = ?", SHARED_TYPE_MAPPER, code);
+        return rows.stream().findFirst();
     }
 
     public List<SharedTypeRow> listSharedTypes() {
@@ -123,20 +142,26 @@ public class MetamodelRepository {
 
     public long insertAttribute(long entityVersionId, String code, String name, String dataType,
                                 boolean required, boolean matchKey, boolean uniquePerEntity,
-                                boolean personalData, String refTargets, String enumOptions,
-                                String composedType, String validation) {
+                                boolean personalData, boolean multiple, String refTargets,
+                                String enumOptions, String composedType, String validation) {
         Long id = jdbc.queryForObject(
                 """
                 INSERT INTO attribute (entity_version_id, code, name, data_type, required,
-                                       match_key, unique_per_entity, personal_data,
+                                       match_key, unique_per_entity, personal_data, multiple,
                                        ref_targets, enum_options, composed_type, validation)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?, ?::jsonb)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?, ?::jsonb)
                 RETURNING id
                 """,
                 Long.class, entityVersionId, code, name, dataType, required,
-                matchKey, uniquePerEntity, personalData, refTargets, enumOptions,
+                matchKey, uniquePerEntity, personalData, multiple, refTargets, enumOptions,
                 composedType, validation);
         return id;
+    }
+
+    public List<VersionRow> listVersions(long entityId) {
+        return jdbc.query(
+                "SELECT * FROM entity_version WHERE entity_id = ? ORDER BY version DESC",
+                VERSION_MAPPER, entityId);
     }
 
     public List<AttributeRow> attributesOf(long entityVersionId) {

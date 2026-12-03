@@ -51,3 +51,10 @@ entity:
       composed_type: contact
       required: false
       personal_data: true
+    - code: phones
+      name: Телефоны
+      data_type: composed
+      composed_type: phone_typed
+      multiple: true
+      required: false
+      personal_data: true

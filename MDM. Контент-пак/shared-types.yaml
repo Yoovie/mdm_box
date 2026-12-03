@@ -18,3 +18,11 @@ shared_types:
          validation: [{type: regex, pattern: '^\+?\d[\d\s\-\(\)]{9,14}$'}]}
       - {code: email, name: Email,   data_type: string, required: false,
          validation: [{type: regex, pattern: '^[^@\s]+@[^@\s]+\.[^@\s]+$'}]}
+
+  - code: phone_typed
+    name: Типизированный телефон
+    fields:
+      - {code: kind, name: Тип телефона, data_type: enum, required: true,
+         enum_options: [work, home, mobile]}
+      - {code: number, name: Номер, data_type: string, required: true,
+         validation: [{type: regex, pattern: '^[\d+]+$'}]}

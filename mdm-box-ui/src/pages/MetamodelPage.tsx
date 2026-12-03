@@ -1,7 +1,7 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { Fragment, useEffect, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus, Upload } from 'lucide-react'
-import { api, type Attribute, type ContentPackReport, type EntityVersion } from '@/lib/api'
+import { api, type Attribute, type ContentPackReport, type EntityVersion, type EntityVersionHistory } from '@/lib/api'
 import { PageHeader } from '@/components/Layout'
 import { Button } from '@/components/ui/button'
 import { Input, Label, Select, Textarea } from '@/components/ui/input'
@@ -9,13 +9,13 @@ import { Panel, PanelContent, PanelDescription, PanelHeader, PanelTitle } from '
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Badge } from '@/components/ui/badge'
 import { Empty, ErrorAlert, Loading, SuccessAlert } from '@/components/ui/alert'
-import { cn } from '@/lib/utils'
+import { cn, formatDate } from '@/lib/utils'
 
 const dataTypes = ['string', 'integer', 'decimal', 'boolean', 'date', 'timestamp', 'enum', 'ref', 'composed']
 const codePattern = /^[a-z][a-z0-9_]{0,49}$/
 const emptyAttributeForm = () => ({
   code: '', name: '', dataType: 'string', regex: '', enumOptions: '', refTargets: [] as string[],
-  composedType: '', required: false, matchKey: false, unique: false,
+  composedType: '', required: false, matchKey: false, unique: false, multiple: false,
 })
 
 function errorText(error: unknown) { return error instanceof Error ? error.message : 'Неизвестная ошибка' }
@@ -41,13 +41,13 @@ function AttributesTable({ attributes }: { attributes: Attribute[] }) {
   if (!attributes.length) return <Empty>Атрибуты ещё не добавлены</Empty>
   return <Table><TableHeader><TableRow>
     <TableHead>Код</TableHead><TableHead>Тип</TableHead><TableHead>Параметры типа</TableHead><TableHead>Required</TableHead>
-    <TableHead>Match key</TableHead><TableHead>Unique</TableHead><TableHead>Regex</TableHead>
+    <TableHead>Match key</TableHead><TableHead>Unique</TableHead><TableHead>Multiple</TableHead><TableHead>Regex</TableHead>
   </TableRow></TableHeader><TableBody>{attributes.map(attribute => <TableRow key={attribute.code}>
     <TableCell><div className="mono font-semibold">{attribute.code}</div><div className="text-xs text-muted-foreground">{attribute.name}</div></TableCell>
     <TableCell><Badge variant="outline">{attribute.data_type}</Badge></TableCell>
     <TableCell className="mono max-w-56 break-all text-xs">{typeDetails(attribute)}</TableCell>
     <TableCell>{attribute.required ? 'да' : 'нет'}</TableCell><TableCell>{attribute.match_key ? 'да' : 'нет'}</TableCell>
-    <TableCell>{attribute.unique_per_entity ? 'да' : 'нет'}</TableCell><TableCell className="mono max-w-48 break-all">{regexOf(attribute)}</TableCell>
+    <TableCell>{attribute.unique_per_entity ? 'да' : 'нет'}</TableCell><TableCell>{attribute.multiple ? 'да' : 'нет'}</TableCell><TableCell className="mono max-w-48 break-all">{regexOf(attribute)}</TableCell>
   </TableRow>)}</TableBody></Table>
 }
 
@@ -55,6 +55,19 @@ function VersionPanel({ title, version }: { title: string; version: EntityVersio
   return <Panel className="min-w-0"><PanelHeader><div className="flex items-center justify-between">
     <PanelTitle>{title}</PanelTitle><Badge variant={version ? 'secondary' : 'outline'}>{version ? `v${version.version}` : 'нет'}</Badge>
   </div></PanelHeader><PanelContent className="p-0"><AttributesTable attributes={version?.attributes || []} /></PanelContent></Panel>
+}
+
+function HistoryPanel({ versions }: { versions: EntityVersionHistory[] }) {
+  const [expanded, setExpanded] = useState<number | null>(null)
+  return <Panel><PanelHeader><PanelTitle>История версий</PanelTitle><PanelDescription>Полные снапшоты схемы, включая draft и superseded.</PanelDescription></PanelHeader><PanelContent className="p-0">
+    {!versions.length ? <Empty>Версии не найдены</Empty> : <Table><TableHeader><TableRow><TableHead>Версия</TableHead><TableHead>Статус</TableHead><TableHead>Опубликована</TableHead><TableHead>Атрибутов</TableHead><TableHead /></TableRow></TableHeader><TableBody>
+      {versions.map(version => <Fragment key={version.version}><TableRow>
+        <TableCell className="mono font-semibold">v{version.version}</TableCell><TableCell><Badge variant={version.status === 'published' ? 'success' : 'secondary'}>{version.status}</Badge></TableCell>
+        <TableCell className="mono text-xs">{version.published_at ? formatDate(version.published_at) : '—'}</TableCell><TableCell>{version.attributes.length}</TableCell>
+        <TableCell><Button size="sm" variant="outline" onClick={() => setExpanded(expanded === version.version ? null : version.version)}>{expanded === version.version ? 'Скрыть атрибуты' : 'Показать атрибуты'}</Button></TableCell>
+      </TableRow>{expanded === version.version && <TableRow><TableCell colSpan={5} className="bg-slate-50 p-3"><AttributesTable attributes={version.attributes} /></TableCell></TableRow>}</Fragment>)}
+    </TableBody></Table>}
+  </PanelContent></Panel>
 }
 
 function PackReport({ report }: { report: ContentPackReport }) {
@@ -69,6 +82,7 @@ export function MetamodelPage() {
   const entities = useQuery({ queryKey: ['entities'], queryFn: api.entities })
   const sharedTypes = useQuery({ queryKey: ['shared-types'], queryFn: api.sharedTypes })
   const [selected, setSelected] = useState('')
+  const [section, setSection] = useState<'current' | 'history'>('current')
   const [showCreate, setShowCreate] = useState(false)
   const [showPackImport, setShowPackImport] = useState(false)
   const [packFile, setPackFile] = useState<File | null>(null)
@@ -78,6 +92,10 @@ export function MetamodelPage() {
   const [formError, setFormError] = useState('')
   const [notice, setNotice] = useState('')
   const description = useQuery({ queryKey: ['entity', selected], queryFn: () => api.entity(selected), enabled: Boolean(selected) })
+  const history = useQuery({
+    queryKey: ['entity-versions', selected], queryFn: () => api.entityVersions(selected),
+    enabled: Boolean(selected) && section === 'history',
+  })
 
   useEffect(() => {
     if (entities.data?.length) setSelected(value => value || entities.data[0].code)
@@ -86,7 +104,10 @@ export function MetamodelPage() {
   function invalidate(code?: string) {
     void queryClient.invalidateQueries({ queryKey: ['entities'] })
     void queryClient.invalidateQueries({ queryKey: ['shared-types'] })
-    if (code) void queryClient.invalidateQueries({ queryKey: ['entity', code] })
+    if (code) {
+      void queryClient.invalidateQueries({ queryKey: ['entity', code] })
+      void queryClient.invalidateQueries({ queryKey: ['entity-versions', code] })
+    }
   }
   function mutationError(error: unknown) { setFormError(errorText(error)); setNotice('') }
 
@@ -100,7 +121,7 @@ export function MetamodelPage() {
   })
   const createEntity = useMutation({
     mutationFn: () => api.createEntity({ code: entityForm.code, name: entityForm.name, kind: 'flat', key_prefix: entityForm.keyPrefix }),
-    onSuccess: result => { setSelected(result.code); setEntityForm({ code: '', name: '', keyPrefix: '' }); setShowCreate(false); setNotice(`Сущность ${result.code} создана`); setFormError(''); invalidate(result.code) },
+    onSuccess: result => { setSelected(result.code); setSection('current'); setEntityForm({ code: '', name: '', keyPrefix: '' }); setShowCreate(false); setNotice(`Сущность ${result.code} создана`); setFormError(''); invalidate(result.code) },
     onError: mutationError,
   })
   const createDraft = useMutation({
@@ -113,7 +134,7 @@ export function MetamodelPage() {
       return api.addAttribute(selected, {
         code: attributeForm.code, name: attributeForm.name, data_type: attributeForm.dataType,
         required: attributeForm.required, match_key: attributeForm.matchKey, unique_per_entity: attributeForm.unique,
-        personal_data: false,
+        personal_data: false, multiple: attributeForm.multiple,
         ref_targets: attributeForm.dataType === 'ref' ? attributeForm.refTargets : null,
         enum_options: attributeForm.dataType === 'enum' ? enumOptions : null,
         composed_type: attributeForm.dataType === 'composed' ? attributeForm.composedType : null,
@@ -183,6 +204,11 @@ export function MetamodelPage() {
           </TableBody></Table>}
       </PanelContent></Panel>
       {selected && (description.isLoading ? <Loading label="Загрузка версий…" /> : description.error ? <ErrorAlert>{errorText(description.error)}</ErrorAlert> : description.data && <>
+        <div className="flex w-fit rounded-md border bg-slate-50 p-1" role="tablist" aria-label="Разделы карточки сущности">
+          <Button role="tab" aria-selected={section === 'current'} size="sm" variant={section === 'current' ? 'default' : 'ghost'} onClick={() => setSection('current')}>Текущая схема</Button>
+          <Button role="tab" aria-selected={section === 'history'} size="sm" variant={section === 'history' ? 'default' : 'ghost'} onClick={() => setSection('history')}>История версий</Button>
+        </div>
+        {section === 'history' ? (history.isLoading ? <Loading label="Загрузка истории метамодели…" /> : history.error ? <ErrorAlert>{errorText(history.error)}</ErrorAlert> : history.data && <HistoryPanel versions={history.data} />) : <>
         <div className="flex items-center justify-between"><div><h2 className="text-lg font-semibold">{description.data.entity.name}</h2><div className="mono text-xs text-muted-foreground">{description.data.entity.code}</div></div>
           <div className="flex gap-2"><Button variant="outline" onClick={() => createDraft.mutate()} disabled={Boolean(draft) || createDraft.isPending} title={draft ? 'Draft уже существует' : 'Создать следующую версию'}>Создать draft</Button>
             <Button onClick={() => publish.mutate()} disabled={!draft || !draft.attributes.length || publish.isPending} title={!draft ? 'Сначала создайте draft' : !draft.attributes.length ? 'Добавьте хотя бы один атрибут' : 'Опубликовать draft'}>{publish.isPending ? 'Публикация…' : 'Опубликовать'}</Button></div></div>
@@ -196,9 +222,10 @@ export function MetamodelPage() {
           {attributeForm.dataType === 'enum' && <div><Label htmlFor="attribute-enum-options">Варианты enum</Label><Textarea id="attribute-enum-options" value={attributeForm.enumOptions} onChange={e => setAttributeForm({ ...attributeForm, enumOptions: e.target.value })} placeholder="active, archived" /><p className="mt-1 text-xs text-muted-foreground">Разделяйте значения запятой или переводом строки.</p></div>}
           {attributeForm.dataType === 'ref' && <div><Label htmlFor="attribute-ref-targets">Целевые сущности</Label><Select id="attribute-ref-targets" multiple size={4} value={attributeForm.refTargets} onChange={e => setAttributeForm({ ...attributeForm, refTargets: Array.from(e.target.selectedOptions, option => option.value) })}>{entities.data?.map(entity => <option key={entity.code} value={entity.code}>{entity.code}</option>)}</Select><p className="mt-1 text-xs text-muted-foreground">Для нескольких целей удерживайте Ctrl или Cmd. Доступны только существующие сущности.</p></div>}
           {attributeForm.dataType === 'composed' && <div><Label htmlFor="attribute-composed-type">Составной тип</Label>{sharedTypes.isLoading ? <Loading label="Загрузка составных типов…" /> : sharedTypes.error ? <ErrorAlert>{errorText(sharedTypes.error)}</ErrorAlert> : <><Select id="attribute-composed-type" value={attributeForm.composedType} disabled={!sharedTypes.data?.length} onChange={e => setAttributeForm({ ...attributeForm, composedType: e.target.value })}><option value="">Выберите shared type</option>{sharedTypes.data?.map(type => <option key={type.code} value={type.code}>{type.code} — {type.name}</option>)}</Select>{!sharedTypes.data?.length && <p className="mt-1 text-xs text-muted-foreground">Нет shared types. Сначала загрузите контент-пак с их описанием.</p>}</>}</div>}
-          <div className="flex items-center justify-between"><div className="flex gap-5">{([['required', 'Required'], ['matchKey', 'Match key'], ['unique', 'Unique per entity']] as const).map(([field, label]) => <label key={field} className="flex items-center gap-2 text-sm"><input type="checkbox" className="h-4 w-4 accent-slate-700" checked={attributeForm[field]} onChange={e => setAttributeForm({ ...attributeForm, [field]: e.target.checked })} />{label}</label>)}</div>
+          <div className="flex items-center justify-between"><div className="flex gap-5">{([['required', 'Required'], ['matchKey', 'Match key'], ['unique', 'Unique per entity'], ['multiple', 'Множественное значение']] as const).map(([field, label]) => <label key={field} className="flex items-center gap-2 text-sm"><input type="checkbox" className="h-4 w-4 accent-slate-700" checked={attributeForm[field]} onChange={e => setAttributeForm({ ...attributeForm, [field]: e.target.checked })} />{label}</label>)}</div>
             <Button type="submit" disabled={addAttribute.isPending}>{addAttribute.isPending ? 'Добавление…' : 'Добавить атрибут'}</Button></div>
         </form></PanelContent></Panel>}
+        </>}
       </>)}
     </div></>
 }

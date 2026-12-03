@@ -1,6 +1,7 @@
 package io.mdmbox.records.service;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -13,15 +14,18 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import io.mdmbox.common.ApiException;
+import io.mdmbox.metamodel.store.MetamodelRepository;
 import io.mdmbox.metamodel.store.MetamodelRepository.AttributeRow;
 
 @Component
 public class RecordValidator {
 
     private final ObjectMapper mapper;
+    private final MetamodelRepository metamodel;
 
-    public RecordValidator(ObjectMapper mapper) {
+    public RecordValidator(ObjectMapper mapper, MetamodelRepository metamodel) {
         this.mapper = mapper;
+        this.metamodel = metamodel;
     }
 
     public List<String> validate(List<AttributeRow> schema, Map<String, Object> attributes) {
@@ -30,67 +34,155 @@ public class RecordValidator {
             errors.add("attributes не переданы");
             return errors;
         }
-        Set<String> knownAttributes = schema.stream()
-                .map(AttributeRow::code)
-                .collect(Collectors.toSet());
-        attributes.keySet().stream()
-                .filter(code -> !knownAttributes.contains(code))
-                .sorted()
-                .forEach(code -> errors.add("неизвестный атрибут: " + code));
-        for (AttributeRow attr : schema) {
-            Object value = attributes.get(attr.code());
-            if (value == null) {
-                if (attr.required()) {
-                    errors.add("обязательный атрибут отсутствует: " + attr.code());
-                }
-                continue;
-            }
-            validateType(attr, value, errors);
-        }
+        JsonNode object = mapper.valueToTree(attributes);
+        validateObject(schema.stream().map(this::field).toList(), object, "", errors, new HashSet<>());
         return errors;
     }
 
-    private void validateType(AttributeRow attr, Object value, List<String> errors) {
-        JsonNode node = mapper.valueToTree(value);
-        boolean ok = switch (attr.dataType()) {
-            case "string", "date", "timestamp" -> node.isTextual();
-            case "integer" -> node.isIntegralNumber();
-            case "decimal" -> node.isNumber();
-            case "boolean" -> node.isBoolean();
-            case "enum" -> node.isTextual() && enumAllows(attr, node.asText());
-            case "ref" -> node.isTextual();
-            case "composed" -> node.isObject();
+    private void validateObject(List<FieldSpec> fields, JsonNode object, String path,
+                                List<String> errors, Set<String> visiting) {
+        Set<String> knownFields = fields.stream().map(FieldSpec::code).collect(Collectors.toSet());
+        List<String> suppliedFields = new ArrayList<>();
+        object.fieldNames().forEachRemaining(suppliedFields::add);
+        suppliedFields.stream().filter(code -> !knownFields.contains(code)).sorted().forEach(code -> {
+            if (path.isEmpty()) {
+                errors.add("неизвестный атрибут: " + code);
+            } else {
+                errors.add("атрибут " + path + ": неизвестное поле: " + code);
+            }
+        });
+        for (FieldSpec field : fields) {
+            JsonNode value = object.get(field.code());
+            String fieldPath = path.isEmpty() ? field.code() : path + "." + field.code();
+            if (value == null || value.isNull()) {
+                if (field.required()) {
+                    errors.add(path.isEmpty()
+                            ? "обязательный атрибут отсутствует: " + field.code()
+                            : "атрибут " + path + ": обязательное поле отсутствует: " + field.code());
+                }
+                continue;
+            }
+            validateValue(field, value, fieldPath, errors, visiting);
+        }
+    }
+
+    private void validateValue(FieldSpec field, JsonNode value, String path,
+                               List<String> errors, Set<String> visiting) {
+        if (field.multiple()) {
+            if (!value.isArray()) {
+                errors.add("атрибут " + path + ": значение должно быть JSON-массивом");
+                return;
+            }
+            for (int i = 0; i < value.size(); i++) {
+                validateSingleValue(field, value.get(i), path + "[" + i + "]", errors, visiting);
+            }
+            return;
+        }
+        if (value.isArray()) {
+            errors.add("атрибут " + path + ": массив запрещён для немножественного атрибута");
+            return;
+        }
+        validateSingleValue(field, value, path, errors, visiting);
+    }
+
+    private void validateSingleValue(FieldSpec field, JsonNode value, String path,
+                                     List<String> errors, Set<String> visiting) {
+        boolean ok = switch (field.dataType()) {
+            case "string", "date", "timestamp" -> value.isTextual();
+            case "integer" -> value.isIntegralNumber();
+            case "decimal" -> value.isNumber();
+            case "boolean" -> value.isBoolean();
+            case "enum" -> value.isTextual() && enumAllows(field, value.asText());
+            case "ref" -> value.isTextual();
+            case "composed" -> value.isObject();
             default -> false;
         };
         if (!ok) {
             errors.add("атрибут %s: значение не соответствует типу %s"
-                    .formatted(attr.code(), attr.dataType()));
+                    .formatted(path, field.dataType()));
             return;
         }
-        if (node.isTextual() && attr.validation() != null) {
-            try {
-                JsonNode validation = mapper.readTree(attr.validation());
-                JsonNode regex = validation.get("regex");
-                if (regex != null && !Pattern.matches(regex.asText(), node.asText())) {
-                    errors.add("атрибут %s: не проходит regex %s"
-                            .formatted(attr.code(), regex.asText()));
-                }
-            } catch (Exception e) {
-                errors.add("атрибут %s: битое правило validation".formatted(attr.code()));
-            }
+        validateRegex(field, value, path, errors);
+        if ("composed".equals(field.dataType())) {
+            validateComposed(field, value, path, errors, visiting);
         }
     }
 
-    private boolean enumAllows(AttributeRow attr, String value) {
+    private void validateComposed(FieldSpec field, JsonNode value, String path,
+                                  List<String> errors, Set<String> visiting) {
+        String type = field.composedType();
+        if (!visiting.add(type)) {
+            errors.add("атрибут " + path + ": циклическая ссылка composed_type " + type);
+            return;
+        }
         try {
-            for (JsonNode option : mapper.readTree(attr.enumOptions())) {
+            var sharedType = metamodel.findSharedType(type);
+            if (sharedType.isEmpty()) {
+                errors.add("атрибут " + path + ": не найден shared_type " + type);
+                return;
+            }
+            JsonNode fields = mapper.readTree(sharedType.orElseThrow().fields());
+            if (!fields.isArray()) {
+                errors.add("атрибут " + path + ": битый shared_type " + type);
+                return;
+            }
+            List<FieldSpec> nestedFields = new ArrayList<>();
+            for (JsonNode nested : fields) {
+                nestedFields.add(field(nested));
+            }
+            validateObject(nestedFields, value, path, errors, visiting);
+        } catch (Exception e) {
+            errors.add("атрибут " + path + ": битый shared_type " + type);
+        } finally {
+            visiting.remove(type);
+        }
+    }
+
+    private void validateRegex(FieldSpec field, JsonNode value, String path, List<String> errors) {
+        if (!value.isTextual() || field.validation() == null) {
+            return;
+        }
+        try {
+            JsonNode regex = mapper.readTree(field.validation()).get("regex");
+            if (regex != null && !Pattern.matches(regex.asText(), value.asText())) {
+                errors.add("атрибут %s: не проходит regex %s".formatted(path, regex.asText()));
+            }
+        } catch (Exception e) {
+            errors.add("атрибут " + path + ": битое правило validation");
+        }
+    }
+
+    private boolean enumAllows(FieldSpec field, String value) {
+        try {
+            for (JsonNode option : mapper.readTree(field.enumOptions())) {
                 if (option.asText().equals(value)) {
                     return true;
                 }
             }
         } catch (Exception e) {
-            throw new ApiException("битый enum_options у атрибута " + attr.code());
+            throw new ApiException("битый enum_options у атрибута " + field.code());
         }
         return false;
     }
+
+    private FieldSpec field(AttributeRow attribute) {
+        return new FieldSpec(attribute.code(), attribute.dataType(), attribute.required(),
+                attribute.multiple(), attribute.enumOptions(), attribute.composedType(), attribute.validation());
+    }
+
+    private FieldSpec field(JsonNode field) {
+        return new FieldSpec(field.path("code").asText(), field.path("data_type").asText(),
+                field.path("required").asBoolean(), field.path("multiple").asBoolean(),
+                json(field.get("enum_options")), json(field.get("composed_type")), json(field.get("validation")));
+    }
+
+    private String json(JsonNode value) {
+        if (value == null || value.isNull()) {
+            return null;
+        }
+        return value.isTextual() ? value.asText() : value.toString();
+    }
+
+    private record FieldSpec(String code, String dataType, boolean required, boolean multiple,
+                             String enumOptions, String composedType, String validation) {}
 }

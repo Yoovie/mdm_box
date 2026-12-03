@@ -89,7 +89,7 @@ class ApiContractTest {
     void metamodelResponsesUseSnakeCase() throws Exception {
         EntityRow entity = new EntityRow(1, "legal_entity", "Юридическое лицо", "flat", "LE", "active");
         AttributeRow attribute = new AttributeRow(1, "inn", "ИНН", "string", true, true, true,
-                false, null, null, null, "{\"regex\":\"^\\\\d{10}$\"}", false);
+                false, false, null, null, null, "{\"regex\":\"^\\\\d{10}$\"}", false);
         when(metamodelService.describe("legal_entity")).thenReturn(Map.of(
                 "entity", entity,
                 "published", Map.of("version", 1, "attributes", List.of(attribute))));
@@ -101,6 +101,7 @@ class ApiContractTest {
                 .andExpect(jsonPath("$.published.attributes[0].data_type").value("string"))
                 .andExpect(jsonPath("$.published.attributes[0].match_key").value(true))
                 .andExpect(jsonPath("$.published.attributes[0].unique_per_entity").value(true))
+                .andExpect(jsonPath("$.published.attributes[0].multiple").value(false))
                 .andExpect(jsonPath("$.published.attributes[0].dataType").doesNotExist());
     }
 

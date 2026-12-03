@@ -45,6 +45,7 @@ export interface Attribute {
   match_key: boolean
   unique_per_entity: boolean
   personal_data: boolean
+  multiple: boolean
   ref_targets: string | null
   enum_options: string | null
   composed_type: string | null
@@ -66,6 +67,10 @@ export interface ContentPackReport {
 export interface EntityVersion {
   version: number
   attributes: Attribute[]
+}
+export interface EntityVersionHistory extends EntityVersion {
+  status: string
+  published_at: string | null
 }
 export interface EntityDescription {
   entity: Entity
@@ -149,6 +154,7 @@ export interface AttributeInput {
   match_key: boolean
   unique_per_entity: boolean
   personal_data: boolean
+  multiple: boolean
   ref_targets: string[] | null
   enum_options: string[] | null
   composed_type: string | null
@@ -173,6 +179,8 @@ export const api = {
     return request<ContentPackReport>('/api/metamodel/content-pack', { method: 'POST', body: form })
   },
   entity: (code: string) => request<EntityDescription>(`/api/metamodel/entities/${encodeURIComponent(code)}`),
+  entityVersions: (code: string) => request<EntityVersionHistory[]>(
+    `/api/metamodel/entities/${encodeURIComponent(code)}/versions`),
   createEntity: (body: { code: string; name: string; kind: string; key_prefix: string }) =>
     request<{ id: number; code: string }>('/api/metamodel/entities', json('POST', body)),
   createDraft: (code: string) => request<{ version: number }>(`/api/metamodel/entities/${code}/draft`, json('POST', {})),

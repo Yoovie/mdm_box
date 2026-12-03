@@ -53,3 +53,9 @@ entity:
       required: true
       enum_options: [active, reorganization, liquidating, liquidated]
       default: active
+    - code: phones
+      name: Телефоны
+      data_type: composed
+      composed_type: phone_typed
+      multiple: true
+      required: false

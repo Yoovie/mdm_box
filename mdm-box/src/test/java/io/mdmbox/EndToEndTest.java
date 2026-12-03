@@ -69,6 +69,7 @@ class EndToEndTest {
     private CsvImportService csvImportService;
     private UpdateRecordService updateRecordService;
     private RecordActivationService activationService;
+    private RecordValidator validator;
     private OutboxController outboxController;
     private RecordController recordController;
     private RecordRepository records;
@@ -96,7 +97,7 @@ class EndToEndTest {
         outboxController = new OutboxController(jdbc, mapper);
         metamodelService = new MetamodelService(metamodelRepo, new GenerationService(jdbc), mapper);
         contentPackService = new ContentPackService(metamodelService, metamodelRepo, mapper);
-        RecordValidator validator = new RecordValidator(mapper);
+        validator = new RecordValidator(mapper, metamodelRepo);
         createRequestService = new CreateRequestService(
                 jdbc, mapper, metamodelRepo, records, outbox, validator);
         csvImportService = new CsvImportService(mapper, createRequestService, metamodelRepo,
@@ -110,10 +111,10 @@ class EndToEndTest {
         // Сущность legal_entity: ИНН — match key + unique + regex
         metamodelService.createEntity("legal_entity", "Юридическое лицо", "flat", "LE");
         metamodelService.addAttribute("legal_entity", new AttributeSpec(
-                "inn", "ИНН", "string", true, true, true, false,
+                "inn", "ИНН", "string", true, true, true, false, false,
                 null, null, null, "{\"regex\": \"^\\\\d{10}$\"}"));
         metamodelService.addAttribute("legal_entity", new AttributeSpec(
-                "name_full", "Полное наименование", "string", true, false, false, false,
+                "name_full", "Полное наименование", "string", true, false, false, false, false,
                 null, null, null, null));
         metamodelService.publish("legal_entity");
     }
@@ -134,7 +135,7 @@ class EndToEndTest {
         assertNotNull(initial.get("draft"));
 
         metamodelService.addAttribute("new_entity", new AttributeSpec(
-                "name", "Наименование", "string", true, false, false, false,
+                "name", "Наименование", "string", true, false, false, false, false,
                 null, null, null, null));
         metamodelService.publish("new_entity");
 
@@ -144,16 +145,36 @@ class EndToEndTest {
     }
 
     @Test
+    void metamodelHistoryContainsAllVersionsAndAttributes() {
+        metamodelService.createDraft("legal_entity");
+        metamodelService.addAttribute("legal_entity", new AttributeSpec(
+                "name_full", "Полное наименование", "string", true, false, false, false, false,
+                null, null, null, null));
+        metamodelService.publish("legal_entity");
+
+        var history = metamodelService.versions("legal_entity");
+
+        assertEquals(List.of(2, 1), history.stream()
+                .map(MetamodelService.EntityVersionHistory::version).toList());
+        assertEquals(List.of("published", "superseded"), history.stream()
+                .map(MetamodelService.EntityVersionHistory::status).toList());
+        assertTrue(history.stream().allMatch(version -> version.publishedAt() != null));
+        assertEquals(1, history.get(0).attributes().size());
+        assertEquals(2, history.get(1).attributes().size());
+        assertThrows(ApiException.NotFound.class, () -> metamodelService.versions("missing_entity"));
+    }
+
+    @Test
     void generatedNamesFitPostgresLimitAndRemainDistinct() {
         String entityCode = "entity_" + "a".repeat(43);
         String firstAttribute = "shared_prefix_" + "a".repeat(36);
         String secondAttribute = "shared_prefix_" + "b".repeat(36);
         metamodelService.createEntity(entityCode, "Длинное имя", "flat", "LN");
         metamodelService.addAttribute(entityCode, new AttributeSpec(
-                firstAttribute, "Первый", "string", true, false, true, false,
+                firstAttribute, "Первый", "string", true, false, true, false, false,
                 null, null, null, null));
         metamodelService.addAttribute(entityCode, new AttributeSpec(
-                secondAttribute, "Второй", "string", true, true, false, false,
+                secondAttribute, "Второй", "string", true, true, false, false, false,
                 null, null, null, null));
 
         metamodelService.publish(entityCode);
@@ -187,10 +208,10 @@ class EndToEndTest {
         jdbc.update("DELETE FROM generated_object WHERE entity_id = 1");
         metamodelService.createDraft("legal_entity");
         metamodelService.addAttribute("legal_entity", new AttributeSpec(
-                "inn", "ИНН", "string", true, true, false, false,
+                "inn", "ИНН", "string", true, true, false, false, false,
                 null, null, null, null));
         metamodelService.addAttribute("legal_entity", new AttributeSpec(
-                "name_full", "Полное наименование", "string", true, false, false, false,
+                "name_full", "Полное наименование", "string", true, false, false, false, false,
                 null, null, null, null));
 
         metamodelService.publish("legal_entity");
@@ -210,7 +231,7 @@ class EndToEndTest {
 
         metamodelService.createDraft("legal_entity");
         metamodelService.addAttribute("legal_entity", new AttributeSpec(
-                "name_full", "Полное наименование", "string", true, false, false, false,
+                "name_full", "Полное наименование", "string", true, false, false, false, false,
                 null, null, null, null));
         metamodelService.publish("legal_entity");
 
@@ -219,6 +240,81 @@ class EndToEndTest {
         assertEquals(0, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM generated_object WHERE entity_id = 1 AND object_type = 'index'",
                 Integer.class));
+    }
+
+    @Test
+    void entityPrefixAndNameAreUnique() {
+        var prefixConflict = assertThrows(ApiException.Conflict.class, () ->
+                metamodelService.createEntity("other_prefix", "Другое юрлицо", "flat", "LE"));
+        assertTrue(prefixConflict.getMessage().contains(
+                "префикс 'LE' уже используется сущностью legal_entity"));
+
+        var nameConflict = assertThrows(ApiException.Conflict.class, () ->
+                metamodelService.createEntity("other_name", "Юридическое лицо", "flat", "ON"));
+        assertTrue(nameConflict.getMessage().contains(
+                "название уже используется сущностью legal_entity"));
+    }
+
+    @Test
+    void multipleAndNestedComposedValuesAreValidated() {
+        jdbc.update("""
+                INSERT INTO shared_type (code, name, fields) VALUES ('phone_test', 'Телефон', ?::jsonb)
+                """, """
+                [
+                  {"code":"kind","name":"Тип","data_type":"enum","required":true,
+                   "enum_options":["work","home","mobile"]},
+                  {"code":"number","name":"Номер","data_type":"string","required":true,
+                   "validation":{"regex":"^[\\\\d+]+$"}}
+                ]
+                """);
+        metamodelService.createEntity("validated_contact", "Проверяемый контакт", "flat", "VC");
+        metamodelService.addAttribute("validated_contact", new AttributeSpec(
+                "phones", "Телефоны", "composed", true, false, false, false, true,
+                null, null, "phone_test", null));
+        metamodelService.addAttribute("validated_contact", new AttributeSpec(
+                "aliases", "Псевдонимы", "string", false, false, false, false, true,
+                null, null, null, null));
+        metamodelService.addAttribute("validated_contact", new AttributeSpec(
+                "category", "Категория", "enum", false, false, false, false, false,
+                null, "[\"work\",\"home\"]", null, null));
+        metamodelService.publish("validated_contact");
+
+        var valid = createRequestService.handle(new CreateRequest(
+                "erp", "phones-valid", "validated_contact",
+                Map.of("phones", List.of(
+                        Map.of("kind", "work", "number", "+74951234567"),
+                        Map.of("kind", "mobile", "number", "89161234567")),
+                        "aliases", List.of("основной", "рабочий"))));
+        assertEquals("OK_NEW", valid.result());
+
+        var invalid = createRequestService.handle(new CreateRequest(
+                "erp", "phones-invalid", "validated_contact",
+                Map.of("phones", List.of(Map.of(
+                        "kind", "personal", "number", "+7 (495) 123-45-67", "extra", "unknown")),
+                        "aliases", "не массив", "category", List.of("work"))));
+        assertEquals("REJECTED", invalid.result());
+        assertTrue(invalid.errors().stream().anyMatch(error ->
+                error.contains("phones[0]") && error.contains("неизвестное поле: extra")));
+        assertTrue(invalid.errors().stream().anyMatch(error ->
+                error.contains("phones[0].number") && error.contains("regex")));
+        assertTrue(invalid.errors().stream().anyMatch(error ->
+                error.contains("phones[0].kind") && error.contains("enum")));
+        assertTrue(invalid.errors().contains("атрибут aliases: значение должно быть JSON-массивом"));
+        assertTrue(invalid.errors().contains(
+                "атрибут category: массив запрещён для немножественного атрибута"));
+
+        var missingNested = createRequestService.handle(new CreateRequest(
+                "erp", "phones-missing-nested", "validated_contact",
+                Map.of("phones", List.of(Map.of("kind", "work")))));
+        assertEquals("REJECTED", missingNested.result());
+        assertTrue(missingNested.errors().stream().anyMatch(error ->
+                error.contains("phones[0]") && error.contains("обязательное поле отсутствует: number")));
+
+        var notArray = createRequestService.handle(new CreateRequest(
+                "erp", "phones-not-array", "validated_contact",
+                Map.of("phones", Map.of("kind", "work", "number", "123"))));
+        assertEquals("REJECTED", notArray.result());
+        assertTrue(notArray.errors().contains("атрибут phones: значение должно быть JSON-массивом"));
     }
 
     @Test

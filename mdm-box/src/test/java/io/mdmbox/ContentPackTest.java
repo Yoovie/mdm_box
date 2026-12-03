@@ -50,12 +50,12 @@ class ContentPackTest {
 
             assertEquals("mdm-canonical-domains", report.pack());
             assertEquals("0.1", report.version());
-            assertEquals(2, report.shared_types());
+            assertEquals(3, report.shared_types());
             assertEquals(6, report.entities());
             assertTrue(report.warnings().stream().anyMatch(warning -> warning.contains("checksum")));
             assertEquals(6, jdbc.queryForObject(
                     "SELECT COUNT(*) FROM entity_version WHERE status = 'published'", Integer.class));
-            assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM shared_type", Integer.class));
+            assertEquals(3, jdbc.queryForObject("SELECT COUNT(*) FROM shared_type", Integer.class));
             assertEquals(1, jdbc.queryForObject(
                     "SELECT COUNT(*) FROM attribute WHERE data_type = 'ref' "
                             + "AND ref_targets::text = '[\"legal_entity\", \"person\"]'",
@@ -63,6 +63,14 @@ class ContentPackTest {
             assertEquals(0, jdbc.queryForObject(
                     "SELECT COUNT(*) FROM attribute WHERE data_type = 'composed' "
                             + "AND composed_type NOT IN (SELECT code FROM shared_type)",
+                    Integer.class));
+            assertEquals(2, jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM attribute WHERE code = 'phones' "
+                            + "AND data_type = 'composed' AND composed_type = 'phone_typed' AND multiple",
+                    Integer.class));
+            assertEquals(1, jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM shared_type WHERE code = 'phone_typed' "
+                            + "AND fields::text LIKE '%work%' AND fields::text LIKE '%mobile%'",
                     Integer.class));
         }
     }
