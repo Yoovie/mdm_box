@@ -16,16 +16,19 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.mdmbox.common.ApiException;
 import io.mdmbox.metamodel.store.MetamodelRepository;
 import io.mdmbox.metamodel.store.MetamodelRepository.AttributeRow;
+import io.mdmbox.records.store.RecordRepository;
 
 @Component
 public class RecordValidator {
 
     private final ObjectMapper mapper;
     private final MetamodelRepository metamodel;
+    private final RecordRepository records;
 
-    public RecordValidator(ObjectMapper mapper, MetamodelRepository metamodel) {
+    public RecordValidator(ObjectMapper mapper, MetamodelRepository metamodel, RecordRepository records) {
         this.mapper = mapper;
         this.metamodel = metamodel;
+        this.records = records;
     }
 
     public List<String> validate(List<AttributeRow> schema, Map<String, Object> attributes) {
@@ -103,8 +106,44 @@ public class RecordValidator {
             return;
         }
         validateRegex(field, value, path, errors);
+        if ("ref".equals(field.dataType())) {
+            validateReference(field, value.asText(), path, errors);
+        }
         if ("composed".equals(field.dataType())) {
             validateComposed(field, value, path, errors, visiting);
+        }
+    }
+
+    private void validateReference(FieldSpec field, String goldenKey, String path, List<String> errors) {
+        JsonNode targets;
+        try {
+            targets = mapper.readTree(field.refTargets());
+            if (!targets.isArray()) {
+                throw new IllegalArgumentException();
+            }
+        } catch (Exception e) {
+            errors.add("атрибут " + path + ": битый ref_targets");
+            return;
+        }
+
+        List<String> allowed = new ArrayList<>();
+        MetamodelRepository.EntityRow matchedTarget = null;
+        for (JsonNode target : targets) {
+            String entityCode = target.asText();
+            allowed.add(entityCode);
+            var entity = metamodel.findEntityByCode(entityCode);
+            if (entity.isPresent() && goldenKey.startsWith(entity.orElseThrow().keyPrefix() + "-")) {
+                matchedTarget = entity.orElseThrow();
+                break;
+            }
+        }
+        if (matchedTarget == null) {
+            errors.add("ссылка '%s' не соответствует ref_targets атрибута '%s' (разрешены: %s)"
+                    .formatted(goldenKey, path, String.join(", ", allowed)));
+            return;
+        }
+        if (records.findByGoldenKey(matchedTarget.id(), goldenKey).isEmpty()) {
+            errors.add("ссылка '%s' указывает на несуществующую запись %s".formatted(path, goldenKey));
         }
     }
 
@@ -167,13 +206,15 @@ public class RecordValidator {
 
     private FieldSpec field(AttributeRow attribute) {
         return new FieldSpec(attribute.code(), attribute.dataType(), attribute.required(),
-                attribute.multiple(), attribute.enumOptions(), attribute.composedType(), attribute.validation());
+                attribute.multiple(), attribute.refTargets(), attribute.enumOptions(),
+                attribute.composedType(), attribute.validation());
     }
 
     private FieldSpec field(JsonNode field) {
         return new FieldSpec(field.path("code").asText(), field.path("data_type").asText(),
                 field.path("required").asBoolean(), field.path("multiple").asBoolean(),
-                json(field.get("enum_options")), json(field.get("composed_type")), json(field.get("validation")));
+                json(field.get("ref_targets")), json(field.get("enum_options")),
+                json(field.get("composed_type")), json(field.get("validation")));
     }
 
     private String json(JsonNode value) {
@@ -184,5 +225,5 @@ public class RecordValidator {
     }
 
     private record FieldSpec(String code, String dataType, boolean required, boolean multiple,
-                             String enumOptions, String composedType, String validation) {}
+                             String refTargets, String enumOptions, String composedType, String validation) {}
 }

@@ -116,6 +116,7 @@ public class MetamodelService {
         if (attributes.isEmpty()) {
             throw new ApiException("нельзя публиковать версию без атрибутов");
         }
+        validateRefTargetsForPublish(attributes);
 
         repo.findPublished(entity.id()).ifPresent(p -> repo.markSuperseded(p.id()));
         repo.markPublished(draft.id());
@@ -157,6 +158,30 @@ public class MetamodelService {
                 .map(version -> new EntityVersionHistory(version.version(), version.status(),
                         version.publishedAt(), repo.attributesOf(version.id())))
                 .toList();
+    }
+
+    private void validateRefTargetsForPublish(List<AttributeRow> attributes) {
+        for (AttributeRow attribute : attributes) {
+            if (!"ref".equals(attribute.dataType())) {
+                continue;
+            }
+            List<String> targets;
+            try {
+                targets = jsonStrings(attribute.refTargets(), "ref_targets");
+            } catch (ApiException e) {
+                throw ApiException.unprocessable("атрибут " + attribute.code() + ": " + e.getMessage());
+            }
+            if (targets.isEmpty()) {
+                throw ApiException.unprocessable("атрибут " + attribute.code()
+                        + ": для ref нужен непустой ref_targets (список кодов сущностей)");
+            }
+            for (String target : targets) {
+                if (repo.findEntityByCode(target).isEmpty()) {
+                    throw ApiException.unprocessable("атрибут " + attribute.code()
+                            + ": ref_targets ссылается на несуществующую сущность: " + target);
+                }
+            }
+        }
     }
 
     private void validateSpec(AttributeSpec spec) {

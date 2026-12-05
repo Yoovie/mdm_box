@@ -97,7 +97,7 @@ class EndToEndTest {
         outboxController = new OutboxController(jdbc, mapper);
         metamodelService = new MetamodelService(metamodelRepo, new GenerationService(jdbc), mapper);
         contentPackService = new ContentPackService(metamodelService, metamodelRepo, mapper);
-        validator = new RecordValidator(mapper, metamodelRepo);
+        validator = new RecordValidator(mapper, metamodelRepo, records);
         createRequestService = new CreateRequestService(
                 jdbc, mapper, metamodelRepo, records, outbox, validator);
         csvImportService = new CsvImportService(mapper, createRequestService, metamodelRepo,
@@ -448,6 +448,108 @@ class EndToEndTest {
                 Integer.class, record.id()));
         assertEquals(1, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM outbox_event WHERE event_type = 'Updated'", Integer.class));
+    }
+
+    @Test
+    void refTargetsAreValidatedOnCreateAndUpdate() {
+        createRequestService.handle(new CreateRequest(
+                "erp", "ref-legal-target", "legal_entity",
+                Map.of("inn", "7707083893", "name_full", "Цель юрлицо")));
+        metamodelService.createEntity("person", "Физическое лицо", "flat", "PE");
+        metamodelService.addAttribute("person", new AttributeSpec(
+                "full_name", "ФИО", "string", true, false, false, false, false,
+                null, null, null, null));
+        metamodelService.publish("person");
+        createRequestService.handle(new CreateRequest(
+                "erp", "ref-person-target", "person", Map.of("full_name", "Иванов Иван")));
+        metamodelService.createEntity("product", "Товар", "flat", "PR");
+        metamodelService.addAttribute("product", new AttributeSpec(
+                "product_ref", "Владелец", "ref", true, false, false, false, false,
+                "[\"legal_entity\",\"person\"]", null, null, null));
+        metamodelService.addAttribute("product", new AttributeSpec(
+                "related_parties", "Связанные стороны", "ref", false, false, false, false, true,
+                "[\"legal_entity\",\"person\"]", null, null, null));
+        metamodelService.publish("product");
+
+        var validPerson = createRequestService.handle(new CreateRequest(
+                "erp", "ref-valid-person", "product",
+                Map.of("product_ref", "PE-000001", "related_parties", List.of("LE-000001"))));
+        assertEquals("OK_NEW", validPerson.result());
+        jdbc.update("UPDATE record SET status = 'archived' WHERE entity_id = 1 AND golden_key = 'LE-000001'");
+        var validArchivedLegal = createRequestService.handle(new CreateRequest(
+                "erp", "ref-valid-legal", "product",
+                Map.of("product_ref", "LE-000001", "related_parties", List.of("PE-000001"))));
+        assertEquals("OK_NEW", validArchivedLegal.result());
+
+        var wrongPrefix = createRequestService.handle(new CreateRequest(
+                "erp", "ref-wrong-prefix", "product", Map.of("product_ref", "XX-000001")));
+        assertEquals("REJECTED", wrongPrefix.result());
+        assertTrue(wrongPrefix.errors().contains(
+                "ссылка 'XX-000001' не соответствует ref_targets атрибута 'product_ref' "
+                        + "(разрешены: legal_entity, person)"));
+
+        var existingWrongTarget = createRequestService.handle(new CreateRequest(
+                "erp", "ref-existing-wrong-target", "product", Map.of("product_ref", "PR-000001")));
+        assertEquals("REJECTED", existingWrongTarget.result());
+        assertTrue(existingWrongTarget.errors().get(0).contains("не соответствует ref_targets"));
+
+        var missing = createRequestService.handle(new CreateRequest(
+                "erp", "ref-missing", "product", Map.of("product_ref", "PE-999999")));
+        assertEquals("REJECTED", missing.result());
+        assertTrue(missing.errors().contains(
+                "ссылка 'product_ref' указывает на несуществующую запись PE-999999"));
+
+        var missingInArray = createRequestService.handle(new CreateRequest(
+                "erp", "ref-missing-array", "product", Map.of(
+                        "product_ref", "PE-000001",
+                        "related_parties", List.of("LE-000001", "PE-999999"))));
+        assertEquals("REJECTED", missingInArray.result());
+        assertTrue(missingInArray.errors().contains(
+                "ссылка 'related_parties[1]' указывает на несуществующую запись PE-999999"));
+
+        var updateError = assertThrows(ApiException.Unprocessable.class, () ->
+                transactions.executeWithoutResult(status -> updateRecordService.handle(
+                        "product", "PR-000002", new UpdateRequest(
+                                1, "erp", "ref-invalid-update", "steward", "проверка ссылки", null,
+                                Map.of("product_ref", "XX-000001")))));
+        assertTrue(updateError.getMessage().contains("не соответствует ref_targets"));
+        var product = records.findByGoldenKey(3L, "PR-000002").orElseThrow();
+        assertEquals(1, records.findCurrentVersion(product).orElseThrow().version());
+    }
+
+    @Test
+    void publishingRejectsEmptyOrUnknownRefTargets() {
+        metamodelService.createEntity("ref_publish", "Проверка ссылок", "flat", "RP");
+        metamodelService.addAttribute("ref_publish", new AttributeSpec(
+                "target", "Цель", "ref", true, false, false, false, false,
+                "[\"legal_entity\"]", null, null, null));
+        Long attributeId = jdbc.queryForObject(
+                """
+                SELECT a.id FROM attribute a
+                JOIN entity_version ev ON ev.id = a.entity_version_id
+                JOIN entity e ON e.id = ev.entity_id
+                WHERE e.code = 'ref_publish' AND ev.status = 'draft'
+                """,
+                Long.class);
+
+        jdbc.update("UPDATE attribute SET ref_targets = NULL WHERE id = ?", attributeId);
+        assertThrows(ApiException.Unprocessable.class, () -> metamodelService.publish("ref_publish"));
+        jdbc.update("UPDATE attribute SET ref_targets = '[]'::jsonb WHERE id = ?", attributeId);
+        var empty = assertThrows(ApiException.Unprocessable.class,
+                () -> metamodelService.publish("ref_publish"));
+        assertTrue(empty.getMessage().contains("непустой ref_targets"));
+        jdbc.update("UPDATE attribute SET ref_targets = ?::jsonb WHERE id = ?",
+                "[\"missing_entity\"]", attributeId);
+        var unknown = assertThrows(ApiException.Unprocessable.class,
+                () -> metamodelService.publish("ref_publish"));
+        assertTrue(unknown.getMessage().contains("несуществующую сущность: missing_entity"));
+        assertEquals(0, jdbc.queryForObject(
+                """
+                SELECT COUNT(*) FROM entity_version ev
+                JOIN entity e ON e.id = ev.entity_id
+                WHERE e.code = 'ref_publish' AND ev.status = 'published'
+                """,
+                Integer.class));
     }
 
     @Test
