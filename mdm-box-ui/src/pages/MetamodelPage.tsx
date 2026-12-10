@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, Plus, Upload, X } from 'lucide-react'
-import { api, type Attribute, type AttributeInput, type ContentPackReport, type EntityVersionHistory } from '@/lib/api'
+import { Check, Plus, X } from 'lucide-react'
+import { api, type Attribute, type AttributeInput, type EntityVersionHistory } from '@/lib/api'
 import { PageHeader } from '@/components/Layout'
 import { Button } from '@/components/ui/button'
 import { Input, Label, Select } from '@/components/ui/input'
@@ -20,6 +20,17 @@ const emptyAttributeForm = () => ({
 
 function errorText(error: unknown) { return error instanceof Error ? error.message : 'Неизвестная ошибка' }
 function hasChecks(attribute: Attribute) { return Boolean(attribute.validation?.trim()) }
+function typeLabel(attribute: Pick<Attribute, 'data_type' | 'enum_type' | 'composed_type' | 'ref_targets'>) {
+  if (attribute.data_type === 'enum') return `enum:${attribute.enum_type ?? '—'}`
+  if (attribute.data_type === 'composed') return `strc:${attribute.composed_type ?? '—'}`
+  if (attribute.data_type === 'ref') {
+    const targets = jsonList(attribute.ref_targets)
+    if (targets.length === 1) return `${targets[0]}_ref`
+    if (targets.length > 1) return `ref:${targets.join('|')}`
+    return 'ref'
+  }
+  return attribute.data_type
+}
 function BoolMark({ value }: { value: boolean }) {
   return value
     ? <Check className="h-4 w-4 text-green-600" aria-label="да" />
@@ -53,7 +64,7 @@ function AttributesTable({ attributes, onEdit, onDelete, deletePending = false }
     {editable && <TableHead>Действия</TableHead>}
   </TableRow></TableHeader><TableBody>{attributes.map(attribute => <TableRow key={attribute.code}>
     <TableCell><div className="mono font-semibold">{attribute.code}</div><div className="text-xs text-muted-foreground">{attribute.name}</div></TableCell>
-    <TableCell><Badge variant="outline">{attribute.data_type}</Badge></TableCell>
+    <TableCell><Badge variant="outline" className="mono text-[11px]">{typeLabel(attribute)}</Badge></TableCell>
     <TableCell><BoolMark value={attribute.required} /></TableCell>
     <TableCell><BoolMark value={attribute.multiple} /></TableCell>
     <TableCell><BoolMark value={attribute.match_key} /></TableCell>
@@ -79,12 +90,12 @@ function VersionDiff({ left, right }: { left: EntityVersionHistory; right: Entit
   const rows = codes.flatMap(code => {
     const before = oldMap.get(code)
     const after = newMap.get(code)
-    if (!before && after) return [{ code, kind: 'Добавлен', detail: `${after.name} (${after.data_type})` }]
-    if (before && !after) return [{ code, kind: 'Удалён', detail: `${before.name} (${before.data_type})` }]
+    if (!before && after) return [{ code, kind: 'Добавлен', detail: `${after.name} (${typeLabel(after)})` }]
+    if (before && !after) return [{ code, kind: 'Удалён', detail: `${before.name} (${typeLabel(before)})` }]
     if (before && after && attrSignature(before) !== attrSignature(after)) {
       const changes: string[] = []
       if (before.name !== after.name) changes.push(`название: «${before.name}» → «${after.name}»`)
-      if (before.data_type !== after.data_type) changes.push(`тип: ${before.data_type} → ${after.data_type}`)
+      if (typeLabel(before) !== typeLabel(after)) changes.push(`тип: ${typeLabel(before)} → ${typeLabel(after)}`)
       for (const [label, b, a] of [['обязательность', before.required, after.required], ['множественность', before.multiple, after.multiple], ['ключ сопоставления', before.match_key, after.match_key], ['unique', before.unique_per_entity, after.unique_per_entity]] as const) {
         if (b !== a) changes.push(`${label}: ${b ? 'да' : 'нет'} → ${a ? 'да' : 'нет'}`)
       }
@@ -136,13 +147,6 @@ function HistoryPanel({ versions }: { versions: EntityVersionHistory[] }) {
   </PanelContent></Panel>
 }
 
-function PackReport({ report }: { report: ContentPackReport }) {
-  return <div className="space-y-3 border-t pt-4">
-    <div className="flex flex-wrap gap-2"><Badge variant="secondary">{report.pack} {report.version}</Badge><Badge variant="outline">Shared types: {report.shared_types}</Badge><Badge variant="outline">Сущности: {report.entities}</Badge></div>
-    {report.warnings.length > 0 && <details className="text-xs"><summary className="cursor-pointer font-medium">Предупреждения нормализации ({report.warnings.length})</summary><ul className="mt-2 list-disc space-y-1 pl-5 text-muted-foreground">{report.warnings.map((warning, index) => <li key={`${index}-${warning}`}>{warning}</li>)}</ul></details>}
-  </div>
-}
-
 export function MetamodelPage() {
   const queryClient = useQueryClient()
   const entities = useQuery({ queryKey: ['entities'], queryFn: api.entities })
@@ -151,10 +155,7 @@ export function MetamodelPage() {
   const [selected, setSelected] = useState('')
   const [section, setSection] = useState<'current' | 'history'>('current')
   const [showCreate, setShowCreate] = useState(false)
-  const [showPackImport, setShowPackImport] = useState(false)
   const [showArchived, setShowArchived] = useState(false)
-  const [packFile, setPackFile] = useState<File | null>(null)
-  const [packReport, setPackReport] = useState<ContentPackReport | null>(null)
   const [entityForm, setEntityForm] = useState({ code: '', name: '', keyPrefix: '' })
   const [attributeForm, setAttributeForm] = useState(emptyAttributeForm)
   const [editing, setEditing] = useState<{ code: string; validation: string | null } | null>(null)
@@ -190,14 +191,6 @@ export function MetamodelPage() {
     setSelected(code); setFormError(''); setNotice(''); resetAttributeForm(); setLocalDraft(null)
   }
 
-  const importPack = useMutation({
-    mutationFn: () => api.importContentPack(packFile!),
-    onSuccess: report => {
-      setPackReport(report); setPackFile(null); setNotice(`Контент-пак ${report.pack} загружен`)
-      setFormError(''); invalidate()
-    },
-    onError: mutationError,
-  })
   const createEntity = useMutation({
     mutationFn: () => api.createEntity({ code: entityForm.code, name: entityForm.name, kind: 'flat', key_prefix: entityForm.keyPrefix }),
     onSuccess: result => { setSelected(result.code); setSection('current'); setEntityForm({ code: '', name: '', keyPrefix: '' }); setShowCreate(false); setNotice(`Сущность ${result.code} создана`); setFormError(''); resetAttributeForm(); invalidate(result.code) },
@@ -218,12 +211,6 @@ export function MetamodelPage() {
     onError: mutationError,
   })
 
-  function submitPack(event: FormEvent) {
-    event.preventDefault(); setFormError(''); setNotice(''); setPackReport(null)
-    if (!packFile) return setFormError('Выберите ZIP-архив контент-пака')
-    if (!packFile.name.toLowerCase().endsWith('.zip')) return setFormError('Контент-пак должен быть ZIP-архивом')
-    importPack.mutate()
-  }
   function submitEntity(event: FormEvent) {
     event.preventDefault(); setFormError(''); setNotice('')
     if (!codePattern.test(entityForm.code)) return setFormError('Код сущности: строчные латинские буквы, цифры и подчёркивания')
@@ -324,19 +311,13 @@ export function MetamodelPage() {
   const draft = description.data?.draft ?? null
   const published = description.data?.published ?? null
   const draftView = localDraft ?? (draft ? { version: draft.version, attributes: draft.attributes } : null)
-  return <><PageHeader title="Метамодель" description="Сущности, версии схемы и публикация физической модели" actions={<>
-    <Button variant="outline" onClick={() => { setShowPackImport(!showPackImport); setFormError(''); setNotice('') }}><Upload className="h-4 w-4" />Загрузить контент-пак</Button>
-    <Button onClick={() => { setShowCreate(!showCreate); setFormError(''); setNotice('') }}><Plus className="h-4 w-4" />Новая сущность</Button>
-  </>} />
+  return <><PageHeader title="Метамодель" description="Сущности, версии схемы и публикация физической модели" actions={<Button onClick={() => { setShowCreate(!showCreate); setFormError(''); setNotice('') }}><Plus className="h-4 w-4" />Новая сущность</Button>} />
     <div className="space-y-5 p-6">
       {(formError || notice) && <div className="fixed right-6 top-6 z-50 flex w-[420px] max-w-[calc(100vw-3rem)] flex-col gap-2">
         {formError && <ErrorAlert><div className="flex items-start justify-between gap-3"><span>{formError}</span><button type="button" className="text-red-700/70 hover:text-red-900" onClick={() => setFormError('')} aria-label="Закрыть">×</button></div></ErrorAlert>}
         {notice && <SuccessAlert><div className="flex items-start justify-between gap-3"><span>{notice}</span><button type="button" className="text-green-700/70 hover:text-green-900" onClick={() => setNotice('')} aria-label="Закрыть">×</button></div></SuccessAlert>}
       </div>}
-      {showPackImport && <Panel><PanelHeader><PanelTitle>Импорт контент-пака</PanelTitle><PanelDescription>ZIP с manifest.yaml и YAML-файлами. Сущности и shared types публикуются атомарно.</PanelDescription></PanelHeader><PanelContent className="space-y-4">
-        <form onSubmit={submitPack} className="flex items-end gap-3"><div className="max-w-xl flex-1"><Label htmlFor="content-pack-file">ZIP-архив</Label><Input id="content-pack-file" type="file" accept=".zip,application/zip" onChange={event => { setPackFile(event.target.files?.[0] || null); setPackReport(null); setFormError('') }} /></div><Button type="submit" disabled={importPack.isPending}>{importPack.isPending ? 'Загрузка…' : 'Импортировать пакет'}</Button></form>
-        {packReport && <PackReport report={packReport} />}
-      </PanelContent></Panel>}
+
       {showCreate && <Panel><PanelHeader><PanelTitle>Новая сущность</PanelTitle><PanelDescription>Заполните параметры и нажмите «Сохранить». Запись в БД создаётся только после сохранения.</PanelDescription></PanelHeader><PanelContent>
         <form onSubmit={submitEntity} className="grid grid-cols-[1fr_1.5fr_160px_auto] items-end gap-3">
           <div><Label htmlFor="entity-code">Код</Label><Input id="entity-code" value={entityForm.code} onChange={e => setEntityForm({ ...entityForm, code: e.target.value })} placeholder="legal_entity" /></div>
