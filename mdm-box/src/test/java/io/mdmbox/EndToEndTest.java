@@ -45,6 +45,7 @@ import io.mdmbox.metamodel.service.ContentPackService;
 import io.mdmbox.metamodel.service.MetamodelService;
 import io.mdmbox.metamodel.service.MetamodelService.AttributeSpec;
 import io.mdmbox.metamodel.store.MetamodelRepository;
+import io.mdmbox.metamodel.store.MetamodelRepository.AttributeRow;
 import io.mdmbox.records.api.RecordController;
 import io.mdmbox.records.service.CreateRequestService;
 import io.mdmbox.records.service.CsvImportService;
@@ -112,10 +113,10 @@ class EndToEndTest {
         metamodelService.createEntity("legal_entity", "Юридическое лицо", "flat", "LE");
         metamodelService.addAttribute("legal_entity", new AttributeSpec(
                 "inn", "ИНН", "string", true, true, true, false, false,
-                null, null, null, "{\"regex\": \"^\\\\d{10}$\"}"));
+                null, null, null, null, "{\"regex\": \"^\\\\d{10}$\"}"));
         metamodelService.addAttribute("legal_entity", new AttributeSpec(
                 "name_full", "Полное наименование", "string", true, false, false, false, false,
-                null, null, null, null));
+                null, null, null, null, null));
         metamodelService.publish("legal_entity");
     }
 
@@ -136,7 +137,7 @@ class EndToEndTest {
 
         metamodelService.addAttribute("new_entity", new AttributeSpec(
                 "name", "Наименование", "string", true, false, false, false, false,
-                null, null, null, null));
+                null, null, null, null, null));
         metamodelService.publish("new_entity");
 
         var published = metamodelService.describe("new_entity");
@@ -147,9 +148,7 @@ class EndToEndTest {
     @Test
     void metamodelHistoryContainsAllVersionsAndAttributes() {
         metamodelService.createDraft("legal_entity");
-        metamodelService.addAttribute("legal_entity", new AttributeSpec(
-                "name_full", "Полное наименование", "string", true, false, false, false, false,
-                null, null, null, null));
+        metamodelService.deleteAttribute("legal_entity", "inn");
         metamodelService.publish("legal_entity");
 
         var history = metamodelService.versions("legal_entity");
@@ -161,7 +160,139 @@ class EndToEndTest {
         assertTrue(history.stream().allMatch(version -> version.publishedAt() != null));
         assertEquals(1, history.get(0).attributes().size());
         assertEquals(2, history.get(1).attributes().size());
+        assertNull(history.get(0).validTo());
+        assertEquals(history.get(0).publishedAt(), history.get(1).validTo());
         assertThrows(ApiException.NotFound.class, () -> metamodelService.versions("missing_entity"));
+    }
+
+    @Test
+    void deleteDraftRemovesDraftVersionButKeepsPublished() throws Exception {
+        metamodelService.createDraft("legal_entity");
+        metamodelService.deleteAttribute("legal_entity", "inn");
+        assertNotNull(metamodelService.describe("legal_entity").get("draft"));
+
+        int deleted = metamodelService.deleteDraft("legal_entity");
+
+        assertEquals(2, deleted);
+        assertNull(metamodelService.describe("legal_entity").get("draft"));
+        assertNotNull(metamodelService.describe("legal_entity").get("published"));
+        assertEquals(2, descriptionAttributes("legal_entity", "published").size());
+        assertThrows(ApiException.NotFound.class, () -> metamodelService.deleteDraft("legal_entity"));
+    }
+
+    @Test
+    void createDraftCopiesPublishedAttributesAndCanBePublishedDirectly() {
+        jdbc.update("""
+                INSERT INTO shared_type (code, name, fields) VALUES ('draft_address', 'Адрес', ?::jsonb)
+                """, "[{\"code\":\"city\",\"name\":\"Город\",\"data_type\":\"string\"}]");
+        metamodelService.createEntity("draft_schema", "Схема для копирования", "flat", "DS");
+        metamodelService.addAttribute("draft_schema", new AttributeSpec(
+                "code", "Код", "string", true, true, true, false, false,
+                null, null, null, null, "{\"regex\":\"^[A-Z]+$\",\"rules\":[{\"type\":\"checksum\"}]}"));
+        metamodelService.addAttribute("draft_schema", new AttributeSpec(
+                "category", "Категория", "enum", false, false, false, true, true,
+                null, "[\"one\",\"two\"]", null, null, null));
+        metamodelService.addAttribute("draft_schema", new AttributeSpec(
+                "owner", "Владелец", "ref", false, false, false, false, true,
+                "[\"legal_entity\"]", null, null, null, null));
+        metamodelService.addAttribute("draft_schema", new AttributeSpec(
+                "address", "Адрес", "composed", false, false, false, false, true,
+                null, null, null, "draft_address", null));
+        metamodelService.publish("draft_schema");
+        List<AttributeSpec> published = descriptionAttributes("draft_schema", "published")
+                .stream().map(this::attributeSpec).toList();
+
+        assertEquals(2, metamodelService.createDraft("draft_schema"));
+
+        List<AttributeRow> copied = descriptionAttributes("draft_schema", "draft");
+        assertEquals(published, copied.stream().map(this::attributeSpec).toList());
+        assertTrue(copied.stream().noneMatch(AttributeRow::deprecated));
+        assertEquals(2, metamodelService.publish("draft_schema"));
+        assertEquals(published, descriptionAttributes("draft_schema", "published")
+                .stream().map(this::attributeSpec).toList());
+        assertEquals("superseded", metamodelService.versions("draft_schema").get(1).status());
+    }
+
+    @Test
+    void saveDraftStoresWholeEditedVersionInOneCall() throws Exception {
+        List<AttributeSpec> published = descriptionAttributes("legal_entity", "published")
+                .stream().map(this::attributeSpec).toList();
+        AttributeSpec editedInn = new AttributeSpec(
+                "inn", "ИНН (изменён)", "string", false, false, false, false, false,
+                null, null, null, null, null);
+        AttributeSpec added = new AttributeSpec(
+                "comment", "Комментарий", "string", false, false, false, false, false,
+                null, null, null, null, null);
+
+        assertEquals(2, metamodelService.saveDraft("legal_entity", List.of(editedInn, added)));
+
+        List<AttributeSpec> saved = descriptionAttributes("legal_entity", "draft")
+                .stream().map(this::attributeSpec).toList();
+        assertEquals(List.of(added, editedInn), saved.stream()
+                .sorted(java.util.Comparator.comparing(AttributeSpec::code)).toList());
+        assertEquals(published, descriptionAttributes("legal_entity", "published")
+                .stream().map(this::attributeSpec).toList());
+
+        assertEquals(2, metamodelService.saveDraft("legal_entity", List.of(editedInn)));
+        assertEquals(List.of(editedInn), descriptionAttributes("legal_entity", "draft")
+                .stream().map(this::attributeSpec).toList());
+        assertThrows(ApiException.Conflict.class, () -> metamodelService.saveDraft(
+                "legal_entity", List.of(editedInn, editedInn)));
+    }
+
+    @Test
+    void draftAttributesCanBeUpdatedAndDeletedWithoutTouchingPublished() throws Exception {
+        List<AttributeSpec> published = descriptionAttributes("legal_entity", "published")
+                .stream().map(this::attributeSpec).toList();
+        AttributeSpec update = new AttributeSpec(
+                "inn", "ИНН организации", "string", false, false, false, true, false,
+                null, null, null, null, "{\"regex\":\"^\\\\d{10}$\"}");
+        assertThrows(ApiException.Conflict.class,
+                () -> metamodelService.updateAttribute("legal_entity", "inn", update));
+        assertThrows(ApiException.Conflict.class,
+                () -> metamodelService.deleteAttribute("legal_entity", "inn"));
+
+        metamodelService.createDraft("legal_entity");
+        var mismatch = assertThrows(ApiException.class, () -> metamodelService.updateAttribute(
+                "legal_entity", "inn", new AttributeSpec(
+                        "other", "Другой код", "string", true, false, false, false, false,
+                        null, null, null, null, null)));
+        assertEquals(ApiException.class, mismatch.getClass());
+        assertEquals("код атрибута в пути и теле не совпадает", mismatch.getMessage());
+        assertThrows(ApiException.NotFound.class, () -> metamodelService.updateAttribute(
+                "legal_entity", "missing", new AttributeSpec(
+                        "missing", "Отсутствует", "string", false, false, false, false, false,
+                        null, null, null, null, null)));
+        assertThrows(ApiException.NotFound.class,
+                () -> metamodelService.updateAttribute("missing_entity", "inn", update));
+        assertThrows(ApiException.NotFound.class,
+                () -> metamodelService.deleteAttribute("missing_entity", "inn"));
+
+        metamodelService.updateAttribute("legal_entity", "inn", update);
+        AttributeRow updated = descriptionAttributes("legal_entity", "draft").stream()
+                .filter(attribute -> attribute.code().equals("inn")).findFirst().orElseThrow();
+        assertEquals("ИНН организации", updated.name());
+        assertFalse(updated.required());
+        assertFalse(updated.matchKey());
+        assertFalse(updated.uniquePerEntity());
+        assertTrue(updated.personalData());
+        assertEquals(mapper.readTree(update.validation()), mapper.readTree(updated.validation()));
+        assertEquals(published, descriptionAttributes("legal_entity", "published")
+                .stream().map(this::attributeSpec).toList());
+
+        metamodelService.deleteAttribute("legal_entity", "name_full");
+        assertThrows(ApiException.NotFound.class,
+                () -> metamodelService.deleteAttribute("legal_entity", "name_full"));
+        assertEquals(List.of("inn"), descriptionAttributes("legal_entity", "draft")
+                .stream().map(AttributeRow::code).toList());
+        assertEquals(published, descriptionAttributes("legal_entity", "published")
+                .stream().map(this::attributeSpec).toList());
+
+        metamodelService.publish("legal_entity");
+        assertThrows(ApiException.Conflict.class,
+                () -> metamodelService.updateAttribute("legal_entity", "inn", update));
+        assertThrows(ApiException.Conflict.class,
+                () -> metamodelService.deleteAttribute("legal_entity", "inn"));
     }
 
     @Test
@@ -172,10 +303,10 @@ class EndToEndTest {
         metamodelService.createEntity(entityCode, "Длинное имя", "flat", "LN");
         metamodelService.addAttribute(entityCode, new AttributeSpec(
                 firstAttribute, "Первый", "string", true, false, true, false, false,
-                null, null, null, null));
+                null, null, null, null, null));
         metamodelService.addAttribute(entityCode, new AttributeSpec(
                 secondAttribute, "Второй", "string", true, true, false, false, false,
-                null, null, null, null));
+                null, null, null, null, null));
 
         metamodelService.publish(entityCode);
 
@@ -207,12 +338,9 @@ class EndToEndTest {
     void publishingRemovesIndexesNoLongerPresentInMetamodel() {
         jdbc.update("DELETE FROM generated_object WHERE entity_id = 1");
         metamodelService.createDraft("legal_entity");
-        metamodelService.addAttribute("legal_entity", new AttributeSpec(
+        metamodelService.updateAttribute("legal_entity", "inn", new AttributeSpec(
                 "inn", "ИНН", "string", true, true, false, false, false,
-                null, null, null, null));
-        metamodelService.addAttribute("legal_entity", new AttributeSpec(
-                "name_full", "Полное наименование", "string", true, false, false, false, false,
-                null, null, null, null));
+                null, null, null, null, null));
 
         metamodelService.publish("legal_entity");
 
@@ -230,9 +358,7 @@ class EndToEndTest {
                 "SELECT COUNT(*) FROM generated_object WHERE entity_id = 1", Integer.class));
 
         metamodelService.createDraft("legal_entity");
-        metamodelService.addAttribute("legal_entity", new AttributeSpec(
-                "name_full", "Полное наименование", "string", true, false, false, false, false,
-                null, null, null, null));
+        metamodelService.deleteAttribute("legal_entity", "inn");
         metamodelService.publish("legal_entity");
 
         assertEquals(0, jdbc.queryForObject(
@@ -270,13 +396,13 @@ class EndToEndTest {
         metamodelService.createEntity("validated_contact", "Проверяемый контакт", "flat", "VC");
         metamodelService.addAttribute("validated_contact", new AttributeSpec(
                 "phones", "Телефоны", "composed", true, false, false, false, true,
-                null, null, "phone_test", null));
+                null, null, null, "phone_test", null));
         metamodelService.addAttribute("validated_contact", new AttributeSpec(
                 "aliases", "Псевдонимы", "string", false, false, false, false, true,
-                null, null, null, null));
+                null, null, null, null, null));
         metamodelService.addAttribute("validated_contact", new AttributeSpec(
                 "category", "Категория", "enum", false, false, false, false, false,
-                null, "[\"work\",\"home\"]", null, null));
+                null, "[\"work\",\"home\"]", null, null, null));
         metamodelService.publish("validated_contact");
 
         var valid = createRequestService.handle(new CreateRequest(
@@ -458,17 +584,17 @@ class EndToEndTest {
         metamodelService.createEntity("person", "Физическое лицо", "flat", "PE");
         metamodelService.addAttribute("person", new AttributeSpec(
                 "full_name", "ФИО", "string", true, false, false, false, false,
-                null, null, null, null));
+                null, null, null, null, null));
         metamodelService.publish("person");
         createRequestService.handle(new CreateRequest(
                 "erp", "ref-person-target", "person", Map.of("full_name", "Иванов Иван")));
         metamodelService.createEntity("product", "Товар", "flat", "PR");
         metamodelService.addAttribute("product", new AttributeSpec(
                 "product_ref", "Владелец", "ref", true, false, false, false, false,
-                "[\"legal_entity\",\"person\"]", null, null, null));
+                "[\"legal_entity\",\"person\"]", null, null, null, null));
         metamodelService.addAttribute("product", new AttributeSpec(
                 "related_parties", "Связанные стороны", "ref", false, false, false, false, true,
-                "[\"legal_entity\",\"person\"]", null, null, null));
+                "[\"legal_entity\",\"person\"]", null, null, null, null));
         metamodelService.publish("product");
 
         var validPerson = createRequestService.handle(new CreateRequest(
@@ -522,7 +648,7 @@ class EndToEndTest {
         metamodelService.createEntity("ref_publish", "Проверка ссылок", "flat", "RP");
         metamodelService.addAttribute("ref_publish", new AttributeSpec(
                 "target", "Цель", "ref", true, false, false, false, false,
-                "[\"legal_entity\"]", null, null, null));
+                "[\"legal_entity\"]", null, null, null, null));
         Long attributeId = jdbc.queryForObject(
                 """
                 SELECT a.id FROM attribute a
@@ -1040,6 +1166,19 @@ class EndToEndTest {
                 "SELECT COUNT(*) FROM entity WHERE code = 'broken_entity'", Integer.class));
         assertEquals(0, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM shared_type WHERE code = 'contact'", Integer.class));
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<AttributeRow> descriptionAttributes(String entityCode, String version) {
+        Map<String, Object> versionData = (Map<String, Object>) metamodelService.describe(entityCode).get(version);
+        return (List<AttributeRow>) versionData.get("attributes");
+    }
+
+    private AttributeSpec attributeSpec(AttributeRow attribute) {
+        return new AttributeSpec(attribute.code(), attribute.name(), attribute.dataType(),
+                attribute.required(), attribute.matchKey(), attribute.uniquePerEntity(),
+                attribute.personalData(), attribute.multiple(), attribute.refTargets(),
+                attribute.enumOptions(), attribute.enumType(), attribute.composedType(), attribute.validation());
     }
 
     private MockMultipartFile contentPack(Map<String, String> files) throws Exception {

@@ -1,13 +1,16 @@
-import { Database, FilePlus2, Files, Radio, Upload } from 'lucide-react'
+import { ClipboardCheck, Database, Download, FilePlus2, Files, Radio, Shapes, Upload } from 'lucide-react'
 import { NavLink, Outlet } from 'react-router-dom'
 import { cn } from '@/lib/utils'
 
 const navigation = [
   { to: '/metamodel', label: 'Метамодель', icon: Database },
   { to: '/records', label: 'Записи', icon: Files },
-  { to: '/create-request', label: 'Create-request', icon: FilePlus2 },
-  { to: '/import', label: 'Импорт CSV', icon: Upload },
-  { to: '/outbox', label: 'Outbox', icon: Radio },
+  { to: '/create-request', label: 'Запросы', icon: FilePlus2 },
+  { to: '/import', label: 'Импорт', icon: Upload },
+  { to: '/export', label: 'Экспорт', icon: Download },
+  { to: '/outbox', label: 'События', icon: Radio },
+  { to: '/checks', label: 'Проверки', icon: ClipboardCheck },
+  { to: '/types', label: 'Типы данных', icon: Shapes },
 ]
 
 export function Layout() {

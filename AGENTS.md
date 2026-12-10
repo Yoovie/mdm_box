@@ -25,7 +25,7 @@ Java + Spring Boot + PostgreSQL, отдельная админ-консоль н
 │   └── src/test/java/io/mdmbox/           тесты на embedded PostgreSQL
 └── mdm-box-ui/                            админ-консоль (React + Vite)
     ├── src/lib/api.ts                     REST-клиент, единственная точка HTTP
-    ├── src/pages/                         Метамодель, Записи, Create-request, Импорт, Outbox
+    ├── src/pages/                         Метамодель, Записи, Запросы, Импорт/Экспорт, События, Проверки, Типы данных
     └── e2e/                               Playwright-сценарий на живом API
 ```
 
@@ -125,6 +125,9 @@ E2E создаёт собственную сущность `ui_vendor_*` и **з
 - Все JSON-запросы и ответы — `snake_case` через глобальную Jackson naming strategy
   (`source_system`, `entity_code`, `data_type`, `key_prefix`). При изменении контракта
   обновлять клиент и тесты синхронно.
+- Создание следующей draft-версии метамодели копирует атрибуты published. До публикации
+  атрибуты draft можно добавлять, изменять и удалять через `/draft/attributes`; published
+  и superseded неизменны.
 - Валидация записи: отклонять **неизвестные атрибуты** (не игнорировать), проверять
   required, тип, `multiple`, `enum_options` и `validation.regex`. Для `multiple=true`
   значение — массив, для `false` массив запрещён. Composed проверяется рекурсивно по

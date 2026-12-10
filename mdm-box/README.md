@@ -46,7 +46,33 @@ curl -X POST localhost:8080/api/metamodel/entities/legal_entity/attributes \
 
 curl -X POST localhost:8080/api/metamodel/entities/legal_entity/publish
 curl localhost:8080/api/metamodel/entities/legal_entity/versions
+
+# Новый draft атомарно копирует атрибуты текущей published-версии.
+curl -X POST localhost:8080/api/metamodel/entities/legal_entity/draft
+
+# Либо вся правка черновой версии одним вызовом: создать draft (если его нет)
+# и привести атрибуты к переданному набору — за одну транзакцию.
+# UI metamodel работает именно так: правки живут локально, в БД попадают по «Сохранить».
+curl -X PUT localhost:8080/api/metamodel/entities/legal_entity/draft \
+  -H 'Content-Type: application/json' \
+  -d '{"attributes":[{"code":"inn","name":"ИНН организации","data_type":"string",
+       "required":true,"match_key":true,"unique_per_entity":true,
+       "validation":{"regex":"^\\d{10}$"}}]}'
+
+# Точечные правки тоже остаются доступны.
+curl -X PUT localhost:8080/api/metamodel/entities/legal_entity/draft/attributes/inn \
+  -H 'Content-Type: application/json' \
+  -d '{"code": "inn", "name": "ИНН организации", "data_type": "string", "required": true,
+       "match_key": true, "unique_per_entity": true,
+       "validation": {"regex": "^\\d{10}$"}}'
+curl -X DELETE localhost:8080/api/metamodel/entities/legal_entity/draft/attributes/name_full
 ```
+
+`PUT /draft` возвращает `{"version": <номер черновой версии>}`; атрибуты, которых нет в
+переданном наборе, удаляются из draft, дубли кодов и некорректные спецификации дают 409/400.
+Точечные `PUT` и `DELETE` возвращают `{"updated": "<attrCode>"}` и `{"deleted": "<attrCode>"}`.
+Все операции работают только с draft: при отсутствии атрибута — 404; код атрибута в пути и
+теле точечного `PUT` должен совпадать. Published и superseded остаются неизменными.
 
 Публикация в той же транзакции генерирует физику (ADR-003): партиции
 `record_legal_entity` / `record_version_legal_entity` / `record_version_archive_legal_entity`,

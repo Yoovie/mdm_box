@@ -192,8 +192,14 @@ public class RecordValidator {
     }
 
     private boolean enumAllows(FieldSpec field, String value) {
+        String options = field.enumOptions();
+        if ((options == null || options.isBlank()) && field.enumType() != null && !field.enumType().isBlank()) {
+            options = metamodel.findEnumType(field.enumType())
+                    .orElseThrow(() -> new ApiException("не найден enum_type " + field.enumType()))
+                    .options();
+        }
         try {
-            for (JsonNode option : mapper.readTree(field.enumOptions())) {
+            for (JsonNode option : mapper.readTree(options)) {
                 if (option.asText().equals(value)) {
                     return true;
                 }
@@ -206,14 +212,14 @@ public class RecordValidator {
 
     private FieldSpec field(AttributeRow attribute) {
         return new FieldSpec(attribute.code(), attribute.dataType(), attribute.required(),
-                attribute.multiple(), attribute.refTargets(), attribute.enumOptions(),
+                attribute.multiple(), attribute.refTargets(), attribute.enumOptions(), attribute.enumType(),
                 attribute.composedType(), attribute.validation());
     }
 
     private FieldSpec field(JsonNode field) {
         return new FieldSpec(field.path("code").asText(), field.path("data_type").asText(),
                 field.path("required").asBoolean(), field.path("multiple").asBoolean(),
-                json(field.get("ref_targets")), json(field.get("enum_options")),
+                json(field.get("ref_targets")), json(field.get("enum_options")), json(field.get("enum_type")),
                 json(field.get("composed_type")), json(field.get("validation")));
     }
 
@@ -225,5 +231,5 @@ public class RecordValidator {
     }
 
     private record FieldSpec(String code, String dataType, boolean required, boolean multiple,
-                             String refTargets, String enumOptions, String composedType, String validation) {}
+                             String refTargets, String enumOptions, String enumType, String composedType, String validation) {}
 }

@@ -48,6 +48,7 @@ export interface Attribute {
   multiple: boolean
   ref_targets: string | null
   enum_options: string | null
+  enum_type: string | null
   composed_type: string | null
   validation: string | null
   deprecated: boolean
@@ -56,6 +57,11 @@ export interface SharedType {
   code: string
   name: string
   fields: string
+}
+export interface EnumType {
+  code: string
+  name: string
+  options: string[]
 }
 export interface ContentPackReport {
   pack: string
@@ -71,6 +77,7 @@ export interface EntityVersion {
 export interface EntityVersionHistory extends EntityVersion {
   status: string
   published_at: string | null
+  valid_to: string | null
 }
 export interface EntityDescription {
   entity: Entity
@@ -157,6 +164,7 @@ export interface AttributeInput {
   multiple: boolean
   ref_targets: string[] | null
   enum_options: string[] | null
+  enum_type: string | null
   composed_type: string | null
   validation: { regex: string } | null
 }
@@ -173,6 +181,11 @@ export interface UpdateInput {
 export const api = {
   entities: () => request<Entity[]>('/api/metamodel/entities'),
   sharedTypes: () => request<SharedType[]>('/api/metamodel/shared-types'),
+  createSharedType: (body: { code: string; name: string; fields: unknown[] }) =>
+    request<{ code: string }>('/api/metamodel/shared-types', json('POST', body)),
+  enumTypes: () => request<EnumType[]>('/api/metamodel/enum-types'),
+  createEnumType: (body: { code: string; name: string; options: string[] }) =>
+    request<{ code: string }>('/api/metamodel/enum-types', json('POST', body)),
   importContentPack: (file: File) => {
     const form = new FormData()
     form.append('file', file)
@@ -184,8 +197,15 @@ export const api = {
   createEntity: (body: { code: string; name: string; kind: string; key_prefix: string }) =>
     request<{ id: number; code: string }>('/api/metamodel/entities', json('POST', body)),
   createDraft: (code: string) => request<{ version: number }>(`/api/metamodel/entities/${code}/draft`, json('POST', {})),
+  saveDraft: (code: string, attributes: AttributeInput[]) =>
+    request<{ version: number }>(`/api/metamodel/entities/${encodeURIComponent(code)}/draft`, json('PUT', { attributes })),
+  deleteDraft: (code: string) => request<{ deleted_version: number }>(`/api/metamodel/entities/${encodeURIComponent(code)}/draft`, { method: 'DELETE' }),
   addAttribute: (code: string, body: AttributeInput) =>
     request<{ added: string }>(`/api/metamodel/entities/${code}/attributes`, json('POST', body)),
+  updateAttribute: (code: string, attrCode: string, body: AttributeInput) =>
+    request<{ updated: string }>(`/api/metamodel/entities/${encodeURIComponent(code)}/draft/attributes/${encodeURIComponent(attrCode)}`, json('PUT', body)),
+  deleteAttribute: (code: string, attrCode: string) =>
+    request<{ deleted: string }>(`/api/metamodel/entities/${encodeURIComponent(code)}/draft/attributes/${encodeURIComponent(attrCode)}`, { method: 'DELETE' }),
   publish: (code: string) => request<{ published_version: number }>(`/api/metamodel/entities/${code}/publish`, json('POST', {})),
   records: (entity: string, params: RecordListParams) => {
     const query = new URLSearchParams({ limit: String(params.limit) })

@@ -1,6 +1,7 @@
 package io.mdmbox.metamodel.service;
 
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -72,7 +73,7 @@ public class MetamodelService {
         }
     }
 
-    /** Создать следующую draft-версию (после публикации предыдущей). */
+    /** Создать следующую draft-версию и скопировать в неё текущую published-схему. */
     @Transactional
     public int createDraft(String entityCode) {
         EntityRow entity = entityOrThrow(entityCode);
@@ -80,15 +81,66 @@ public class MetamodelService {
             throw ApiException.conflict("черновик уже существует: версия " + d.version());
         });
         long versionId = repo.createDraftVersion(entity.id());
+        repo.findPublished(entity.id()).ifPresent(published -> {
+            for (AttributeRow attribute : repo.attributesOf(published.id())) {
+                repo.insertAttribute(versionId, attribute.code(), attribute.name(), attribute.dataType(),
+                        attribute.required(), attribute.matchKey(), attribute.uniquePerEntity(),
+                        attribute.personalData(), attribute.multiple(), attribute.refTargets(),
+                        attribute.enumOptions(), attribute.enumType(), attribute.composedType(), attribute.validation());
+            }
+        });
         return repo.findDraft(entity.id()).orElseThrow().version();
+    }
+
+    /**
+     * Сохранить черновую версию целиком: создать её из published (если ещё нет) и
+     * привести атрибуты к переданному набору. Все изменения — в одной транзакции,
+     * published и superseded не затрагиваются.
+     */
+    @Transactional
+    public int saveDraft(String entityCode, List<AttributeSpec> specs) {
+        EntityRow entity = entityOrThrow(entityCode);
+        Set<String> codes = new HashSet<>();
+        for (AttributeSpec spec : specs) {
+            validateSpec(spec);
+            if (!codes.add(spec.code())) {
+                throw ApiException.conflict("дублирующийся код атрибута: " + spec.code());
+            }
+        }
+        VersionRow draft = repo.findDraft(entity.id()).orElse(null);
+        if (draft == null) {
+            createDraft(entityCode); // копируем published, остальное — diff ниже
+            draft = repo.findDraft(entity.id()).orElseThrow();
+        }
+        Map<String, AttributeRow> byCode = new HashMap<>();
+        for (AttributeRow attribute : repo.attributesOf(draft.id())) {
+            byCode.put(attribute.code(), attribute);
+        }
+        for (String code : byCode.keySet()) {
+            if (!codes.contains(code)) {
+                repo.deleteAttribute(draft.id(), code);
+            }
+        }
+        for (AttributeSpec spec : specs) {
+            if (byCode.containsKey(spec.code())) {
+                repo.updateAttribute(draft.id(), spec.code(), spec.name(), spec.dataType(),
+                        spec.required(), spec.matchKey(), spec.uniquePerEntity(), spec.personalData(),
+                        spec.multiple(), spec.refTargets(), spec.enumOptions(), spec.enumType(), spec.composedType(),
+                        spec.validation());
+            } else {
+                repo.insertAttribute(draft.id(), spec.code(), spec.name(), spec.dataType(),
+                        spec.required(), spec.matchKey(), spec.uniquePerEntity(), spec.personalData(),
+                        spec.multiple(), spec.refTargets(), spec.enumOptions(), spec.enumType(), spec.composedType(),
+                        spec.validation());
+            }
+        }
+        return draft.version();
     }
 
     @Transactional
     public void addAttribute(String entityCode, AttributeSpec spec) {
         EntityRow entity = entityOrThrow(entityCode);
-        VersionRow draft = repo.findDraft(entity.id())
-                .orElseThrow(() -> ApiException.conflict(
-                        "нет черновика; создайте версию: POST /api/metamodel/entities/" + entityCode + "/draft"));
+        VersionRow draft = draftOrThrow(entity);
         validateSpec(spec);
         if (repo.attributesOf(draft.id()).stream().anyMatch(attr -> attr.code().equals(spec.code()))) {
             throw ApiException.conflict("атрибут уже существует в draft: " + spec.code());
@@ -96,11 +148,45 @@ public class MetamodelService {
         try {
             repo.insertAttribute(draft.id(), spec.code(), spec.name(), spec.dataType(),
                     spec.required(), spec.matchKey(), spec.uniquePerEntity(), spec.personalData(),
-                    spec.multiple(), spec.refTargets(), spec.enumOptions(), spec.composedType(),
+                    spec.multiple(), spec.refTargets(), spec.enumOptions(), spec.enumType(), spec.composedType(),
                     spec.validation());
         } catch (DataIntegrityViolationException e) {
             throw ApiException.conflict("атрибут уже существует в draft: " + spec.code());
         }
+    }
+
+    @Transactional
+    public void updateAttribute(String entityCode, String attrCode, AttributeSpec spec) {
+        EntityRow entity = entityOrThrow(entityCode);
+        VersionRow draft = draftOrThrow(entity);
+        if (!attrCode.equals(spec.code())) {
+            throw new ApiException("код атрибута в пути и теле не совпадает");
+        }
+        validateSpec(spec);
+        int updated = repo.updateAttribute(draft.id(), attrCode, spec.name(), spec.dataType(),
+                spec.required(), spec.matchKey(), spec.uniquePerEntity(), spec.personalData(),
+                spec.multiple(), spec.refTargets(), spec.enumOptions(), spec.enumType(), spec.composedType(), spec.validation());
+        if (updated == 0) {
+            throw ApiException.notFound("атрибут не найден в draft: " + attrCode);
+        }
+    }
+
+    @Transactional
+    public void deleteAttribute(String entityCode, String attrCode) {
+        EntityRow entity = entityOrThrow(entityCode);
+        VersionRow draft = draftOrThrow(entity);
+        if (repo.deleteAttribute(draft.id(), attrCode) == 0) {
+            throw ApiException.notFound("атрибут не найден в draft: " + attrCode);
+        }
+    }
+
+    @Transactional
+    public int deleteDraft(String entityCode) {
+        EntityRow entity = entityOrThrow(entityCode);
+        VersionRow draft = repo.findDraft(entity.id())
+                .orElseThrow(() -> ApiException.notFound("черновая версия не найдена"));
+        repo.deleteVersion(draft.id());
+        return draft.version();
     }
 
     /**
@@ -151,12 +237,157 @@ public class MetamodelService {
         return repo.listSharedTypes();
     }
 
+    public record EnumTypeView(String code, String name, List<String> options) {}
+
+    @Transactional(readOnly = true)
+    public List<MetamodelRepository.EnumTypeRow> enumTypes() {
+        return repo.listEnumTypes();
+    }
+
+    @Transactional(readOnly = true)
+    public List<EnumTypeView> enumTypesView() {
+        return repo.listEnumTypes().stream().map(r -> new EnumTypeView(r.code(), r.name(), jsonStrings(r.options(), "enum_type.options"))).toList();
+    }
+
+    @Transactional
+    public void createEnumType(String code, String name, List<String> options) {
+        if (!ENTITY_CODE.matcher(code).matches()) {
+            throw new ApiException("code enum_type должен быть ^[a-z][a-z0-9_]{0,49}$: " + code);
+        }
+        if (name == null || name.isBlank()) {
+            throw new ApiException("название enum_type обязательно");
+        }
+        if (options == null || options.isEmpty() || options.stream().anyMatch(o -> o == null || o.isBlank())) {
+            throw new ApiException("enum_type должен содержать непустые options");
+        }
+        if (new HashSet<>(options).size() != options.size()) {
+            throw new ApiException("enum_type содержит дублирующиеся options");
+        }
+        if (repo.enumTypeExists(code)) {
+            throw ApiException.conflict("enum_type уже существует: " + code);
+        }
+        try {
+            repo.insertEnumType(code, name, toJson(options));
+        } catch (DataIntegrityViolationException e) {
+            throw ApiException.conflict("enum_type уже существует: " + code);
+        }
+    }
+
+    @Transactional
+    public void createSharedType(String code, String name, String fieldsJson) {
+        if (!ENTITY_CODE.matcher(code).matches()) {
+            throw new ApiException("code shared_type должен быть ^[a-z][a-z0-9_]{0,49}$: " + code);
+        }
+        if (name == null || name.isBlank()) {
+            throw new ApiException("название shared_type обязательно");
+        }
+        if (repo.sharedTypeExists(code)) {
+            throw ApiException.conflict("shared_type уже существует: " + code);
+        }
+        String normalized = normalizeSharedTypeFields(code, fieldsJson);
+        try {
+            repo.insertSharedType(code, name, normalized);
+        } catch (DataIntegrityViolationException e) {
+            throw ApiException.conflict("shared_type уже существует: " + code);
+        }
+    }
+
+    private String normalizeSharedTypeFields(String typeCode, String fieldsJson) {
+        final com.fasterxml.jackson.databind.JsonNode fields;
+        try {
+            fields = mapper.readTree(fieldsJson);
+        } catch (Exception e) {
+            throw new ApiException("fields должен быть корректным JSON");
+        }
+        if (!fields.isArray() || fields.isEmpty()) {
+            throw new ApiException("fields должен быть непустым JSON-массивом");
+        }
+        Set<String> codes = new HashSet<>();
+        List<java.util.LinkedHashMap<String, Object>> normalized = new ArrayList<>();
+        for (com.fasterxml.jackson.databind.JsonNode field : fields) {
+            if (field == null || !field.isObject()) {
+                throw new ApiException("каждое поле shared_type должно быть объектом");
+            }
+            String code = text(field, "code");
+            String name = text(field, "name");
+            String dataType = text(field, "data_type");
+            if (!ENTITY_CODE.matcher(code).matches()) {
+                throw new ApiException("code поля shared_type должен быть ^[a-z][a-z0-9_]{0,49}$: " + code);
+            }
+            if (name.isBlank()) {
+                throw new ApiException("название поля shared_type обязательно: " + code);
+            }
+            // Удобство: можно передать data_type = <код enum-типа>.
+            String enumType = textOrNull(field, "enum_type");
+            if (!DATA_TYPES.contains(dataType)) {
+                if (repo.enumTypeExists(dataType)) {
+                    enumType = dataType;
+                    dataType = "enum";
+                } else {
+                    throw new ApiException("неизвестный data_type у поля " + code + ": " + dataType);
+                }
+            }
+            if ("enum".equals(dataType)) {
+                if (enumType == null || enumType.isBlank()) {
+                    throw new ApiException("для enum-поля " + code + " нужно указать enum_type");
+                }
+                if (!repo.enumTypeExists(enumType)) {
+                    throw new ApiException("поле " + code + " ссылается на несуществующий enum_type: " + enumType);
+                }
+            }
+            if (!codes.add(code)) {
+                throw new ApiException("дублирующийся код поля в shared_type " + typeCode + ": " + code);
+            }
+            java.util.LinkedHashMap<String, Object> item = new java.util.LinkedHashMap<>();
+            item.put("code", code);
+            item.put("name", name);
+            item.put("data_type", dataType);
+            com.fasterxml.jackson.databind.JsonNode requiredNode = field.get("required");
+            item.put("required", requiredNode != null && requiredNode.asBoolean(false));
+            if ("enum".equals(dataType)) {
+                item.put("enum_type", enumType);
+            }
+            normalized.add(item);
+        }
+        return toJson(normalized);
+    }
+
+    private String textOrNull(com.fasterxml.jackson.databind.JsonNode node, String field) {
+        com.fasterxml.jackson.databind.JsonNode value = node.get(field);
+        if (value == null || value.isNull() || !value.isTextual() || value.asText().isBlank()) {
+            return null;
+        }
+        return value.asText();
+    }
+
+    private String text(com.fasterxml.jackson.databind.JsonNode node, String field) {
+        com.fasterxml.jackson.databind.JsonNode value = node.get(field);
+        if (value == null || !value.isTextual() || value.asText().isBlank()) {
+            throw new ApiException("поле " + field + " обязательно");
+        }
+        return value.asText();
+    }
+
+    private String toJson(Object value) {
+        try { return mapper.writeValueAsString(value); }
+        catch (Exception e) { throw new ApiException("невалидный JSON: " + e.getMessage()); }
+    }
+
     @Transactional(readOnly = true)
     public List<EntityVersionHistory> versions(String entityCode) {
         EntityRow entity = entityOrThrow(entityCode);
-        return repo.listVersions(entity.id()).stream()
-                .map(version -> new EntityVersionHistory(version.version(), version.status(),
-                        version.publishedAt(), repo.attributesOf(version.id())))
+        List<VersionRow> rows = repo.listVersions(entity.id()); // DESC by version
+        return rows.stream()
+                .map(version -> {
+                    OffsetDateTime validTo = rows.stream()
+                            .filter(next -> next.version() > version.version())
+                            .map(VersionRow::publishedAt)
+                            .filter(ts -> ts != null)
+                            .min(OffsetDateTime::compareTo)
+                            .orElse(null);
+                    return new EntityVersionHistory(version.version(), version.status(),
+                            version.publishedAt(), validTo, repo.attributesOf(version.id()));
+                })
                 .toList();
     }
 
@@ -193,9 +424,19 @@ public class MetamodelService {
                     + "; допустимые: " + DATA_TYPES);
         }
         if ("enum".equals(spec.dataType())) {
-            List<String> options = jsonStrings(spec.enumOptions(), "enum_options");
-            if (options.isEmpty() || options.stream().anyMatch(String::isBlank)) {
-                throw new ApiException("для enum нужен непустой enum_options без пустых значений");
+            boolean hasType = spec.enumType() != null && !spec.enumType().isBlank();
+            boolean hasOptions = spec.enumOptions() != null && !spec.enumOptions().isBlank();
+            if (hasType) {
+                if (!repo.enumTypeExists(spec.enumType())) {
+                    throw new ApiException("enum_type ссылается на несуществующий enum_type: " + spec.enumType());
+                }
+            } else if (hasOptions) {
+                List<String> options = jsonStrings(spec.enumOptions(), "enum_options");
+                if (options.isEmpty() || options.stream().anyMatch(String::isBlank)) {
+                    throw new ApiException("для enum нужен непустой enum_options без пустых значений");
+                }
+            } else {
+                throw new ApiException("для enum нужен enum_type (ссылка на тип перечисления)");
             }
         }
         if ("ref".equals(spec.dataType())) {
@@ -234,17 +475,24 @@ public class MetamodelService {
         }
     }
 
+    private VersionRow draftOrThrow(EntityRow entity) {
+        return repo.findDraft(entity.id())
+                .orElseThrow(() -> ApiException.conflict(
+                        "нет черновика; создайте версию: POST /api/metamodel/entities/"
+                                + entity.code() + "/draft"));
+    }
+
     private EntityRow entityOrThrow(String code) {
         return repo.findEntityByCode(code)
                 .orElseThrow(() -> ApiException.notFound("сущность " + code));
     }
 
     public record EntityVersionHistory(int version, String status, OffsetDateTime publishedAt,
-                                       List<AttributeRow> attributes) {}
+                                       OffsetDateTime validTo, List<AttributeRow> attributes) {}
 
     /** Входная спецификация атрибута (jsonb-поля — сырым json-текстом). */
     public record AttributeSpec(String code, String name, String dataType,
                                 boolean required, boolean matchKey, boolean uniquePerEntity,
                                 boolean personalData, boolean multiple, String refTargets,
-                                String enumOptions, String composedType, String validation) {}
+                                String enumOptions, String enumType, String composedType, String validation) {}
 }

@@ -6,8 +6,10 @@ import java.util.Map;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -49,6 +51,26 @@ public class MetamodelController {
                 .body(Map.of("version", service.createDraft(code)));
     }
 
+    @PutMapping("/{code}/draft")
+    public Map<String, Object> saveDraft(@PathVariable String code,
+                                         @RequestBody SaveDraftRequest req) {
+        List<AttributeSpec> specs = (req.attributes() == null ? List.<AttributeRequest>of() : req.attributes())
+                .stream()
+                .map(attribute -> new AttributeSpec(
+                        attribute.code(), attribute.name(), attribute.data_type(),
+                        attribute.required(), attribute.match_key(), attribute.unique_per_entity(),
+                        attribute.personal_data(), attribute.multiple(),
+                        toJson(attribute.ref_targets()), toJson(attribute.enum_options()),
+                        attribute.enum_type(), attribute.composed_type(), toJson(attribute.validation())))
+                .toList();
+        return Map.of("version", service.saveDraft(code, specs));
+    }
+
+    @DeleteMapping("/{code}/draft")
+    public Map<String, Object> deleteDraft(@PathVariable String code) {
+        return Map.of("deleted_version", service.deleteDraft(code));
+    }
+
     @PostMapping("/{code}/attributes")
     public ResponseEntity<Map<String, Object>> addAttribute(@PathVariable String code,
                                                             @RequestBody AttributeRequest req) {
@@ -56,8 +78,25 @@ public class MetamodelController {
                 req.code(), req.name(), req.data_type(),
                 req.required(), req.match_key(), req.unique_per_entity(), req.personal_data(), req.multiple(),
                 toJson(req.ref_targets()), toJson(req.enum_options()),
-                req.composed_type(), toJson(req.validation())));
+                req.enum_type(), req.composed_type(), toJson(req.validation())));
         return ResponseEntity.status(HttpStatus.CREATED).body(Map.of("added", req.code()));
+    }
+
+    @PutMapping("/{code}/draft/attributes/{attrCode}")
+    public Map<String, Object> updateAttribute(@PathVariable String code, @PathVariable String attrCode,
+                                               @RequestBody AttributeRequest req) {
+        service.updateAttribute(code, attrCode, new AttributeSpec(
+                req.code(), req.name(), req.data_type(),
+                req.required(), req.match_key(), req.unique_per_entity(), req.personal_data(), req.multiple(),
+                toJson(req.ref_targets()), toJson(req.enum_options()),
+                req.enum_type(), req.composed_type(), toJson(req.validation())));
+        return Map.of("updated", attrCode);
+    }
+
+    @DeleteMapping("/{code}/draft/attributes/{attrCode}")
+    public Map<String, Object> deleteAttribute(@PathVariable String code, @PathVariable String attrCode) {
+        service.deleteAttribute(code, attrCode);
+        return Map.of("deleted", attrCode);
     }
 
     @PostMapping("/{code}/publish")
@@ -88,9 +127,11 @@ public class MetamodelController {
 
     public record CreateEntityRequest(String code, String name, String kind, String key_prefix) {}
 
+    public record SaveDraftRequest(List<AttributeRequest> attributes) {}
+
     public record AttributeRequest(String code, String name, String data_type,
                                    boolean required, boolean match_key,
                                    boolean unique_per_entity, boolean personal_data, boolean multiple,
                                    List<String> ref_targets, List<String> enum_options,
-                                   String composed_type, Map<String, Object> validation) {}
+                                   String enum_type, String composed_type, Map<String, Object> validation) {}
 }

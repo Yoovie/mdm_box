@@ -227,7 +227,7 @@ public class ContentPackService {
         return new AttributeSpec(attribute.code(), attribute.name(), attribute.dataType(),
                 attribute.required(), attribute.matchKey(), attribute.uniquePerEntity(), attribute.personalData(),
                 attribute.multiple(), toJson(attribute.refTargets()), toJson(attribute.enumOptions()),
-                attribute.composedType(),
+                null, attribute.composedType(),
                 toJson(attribute.validation()));
     }
 

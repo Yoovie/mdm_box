@@ -23,10 +23,12 @@ public class MetamodelRepository {
 
     public record SharedTypeRow(String code, String name, String fields) {}
 
+    public record EnumTypeRow(String code, String name, String options) {}
+
     public record AttributeRow(long id, String code, String name, String dataType,
                                boolean required, boolean matchKey, boolean uniquePerEntity,
                                boolean personalData, boolean multiple, String refTargets,
-                               String enumOptions, String composedType, String validation,
+                               String enumOptions, String enumType, String composedType, String validation,
                                boolean deprecated) {}
 
     private static final RowMapper<EntityRow> ENTITY_MAPPER = (rs, n) -> new EntityRow(
@@ -40,11 +42,14 @@ public class MetamodelRepository {
     private static final RowMapper<SharedTypeRow> SHARED_TYPE_MAPPER = (rs, n) -> new SharedTypeRow(
             rs.getString("code"), rs.getString("name"), rs.getString("fields"));
 
+    private static final RowMapper<EnumTypeRow> ENUM_TYPE_MAPPER = (rs, n) -> new EnumTypeRow(
+            rs.getString("code"), rs.getString("name"), rs.getString("options"));
+
     private static final RowMapper<AttributeRow> ATTRIBUTE_MAPPER = (rs, n) -> new AttributeRow(
             rs.getLong("id"), rs.getString("code"), rs.getString("name"),
             rs.getString("data_type"), rs.getBoolean("required"), rs.getBoolean("match_key"),
             rs.getBoolean("unique_per_entity"), rs.getBoolean("personal_data"), rs.getBoolean("multiple"),
-            rs.getString("ref_targets"), rs.getString("enum_options"),
+            rs.getString("ref_targets"), rs.getString("enum_options"), rs.getString("enum_type"),
             rs.getString("composed_type"), rs.getString("validation"), rs.getBoolean("deprecated"));
 
     private final JdbcTemplate jdbc;
@@ -101,9 +106,25 @@ public class MetamodelRepository {
         return jdbc.query("SELECT * FROM shared_type ORDER BY code", SHARED_TYPE_MAPPER);
     }
 
-    /** Новая draft-версия = max(version) + 1. Атрибуты не копируем — состав новой
-     *  версии собирается явно (addAttribute), чтобы сужающие изменения (ADR-016)
-     *  не протекали незаметно. */
+    public void insertEnumType(String code, String name, String options) {
+        jdbc.update("INSERT INTO enum_type (code, name, options) VALUES (?, ?, ?::jsonb)", code, name, options);
+    }
+
+    public boolean enumTypeExists(String code) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM enum_type WHERE code = ?)", Boolean.class, code));
+    }
+
+    public Optional<EnumTypeRow> findEnumType(String code) {
+        List<EnumTypeRow> rows = jdbc.query("SELECT * FROM enum_type WHERE code = ?", ENUM_TYPE_MAPPER, code);
+        return rows.stream().findFirst();
+    }
+
+    public List<EnumTypeRow> listEnumTypes() {
+        return jdbc.query("SELECT * FROM enum_type ORDER BY code", ENUM_TYPE_MAPPER);
+    }
+
+    /** Новая draft-версия = max(version) + 1. */
     public long createDraftVersion(long entityId) {
         Long id = jdbc.queryForObject(
                 """
@@ -143,19 +164,45 @@ public class MetamodelRepository {
     public long insertAttribute(long entityVersionId, String code, String name, String dataType,
                                 boolean required, boolean matchKey, boolean uniquePerEntity,
                                 boolean personalData, boolean multiple, String refTargets,
-                                String enumOptions, String composedType, String validation) {
+                                String enumOptions, String enumType, String composedType, String validation) {
         Long id = jdbc.queryForObject(
                 """
                 INSERT INTO attribute (entity_version_id, code, name, data_type, required,
                                        match_key, unique_per_entity, personal_data, multiple,
-                                       ref_targets, enum_options, composed_type, validation)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?, ?::jsonb)
+                                       ref_targets, enum_options, enum_type, composed_type, validation)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?, ?, ?::jsonb)
                 RETURNING id
                 """,
                 Long.class, entityVersionId, code, name, dataType, required,
                 matchKey, uniquePerEntity, personalData, multiple, refTargets, enumOptions,
-                composedType, validation);
+                enumType, composedType, validation);
         return id;
+    }
+
+    public int updateAttribute(long entityVersionId, String code, String name, String dataType,
+                               boolean required, boolean matchKey, boolean uniquePerEntity,
+                               boolean personalData, boolean multiple, String refTargets,
+                               String enumOptions, String enumType, String composedType, String validation) {
+        return jdbc.update(
+                """
+                UPDATE attribute SET name = ?, data_type = ?, required = ?, match_key = ?,
+                                     unique_per_entity = ?, personal_data = ?, multiple = ?,
+                                     ref_targets = ?::jsonb, enum_options = ?::jsonb,
+                                     enum_type = ?, composed_type = ?, validation = ?::jsonb
+                WHERE entity_version_id = ? AND code = ?
+                """,
+                name, dataType, required, matchKey, uniquePerEntity, personalData, multiple,
+                refTargets, enumOptions, enumType, composedType, validation, entityVersionId, code);
+    }
+
+    public int deleteAttribute(long entityVersionId, String code) {
+        return jdbc.update("DELETE FROM attribute WHERE entity_version_id = ? AND code = ?",
+                entityVersionId, code);
+    }
+
+    public int deleteVersion(long versionId) {
+        jdbc.update("DELETE FROM attribute WHERE entity_version_id = ?", versionId);
+        return jdbc.update("DELETE FROM entity_version WHERE id = ? AND status = 'draft'", versionId);
     }
 
     public List<VersionRow> listVersions(long entityId) {

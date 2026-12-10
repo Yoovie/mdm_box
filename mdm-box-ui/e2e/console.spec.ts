@@ -68,16 +68,34 @@ test('полный сценарий MDM на живом бэкенде', async (
   await page.getByRole('button', { name: 'Создать', exact: true }).click()
   await expect(page.getByText(`Сущность ${entityCode} создана`)).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Добавить атрибут в draft v1' })).toBeVisible()
+  await expect(page.getByLabel('Regex (необязательно)')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Создать новую версию', exact: true })).toHaveAttribute('title', 'Черновая версия уже существует')
+  const entityTable = page.getByRole('table').filter({ has: page.getByRole('cell', { name: entityCode, exact: true }) })
+  await expect(entityTable.getByRole('columnheader', { name: 'Тип', exact: true })).toHaveCount(0)
+  const layout = await page.getByRole('heading', { name: 'Сущности', exact: true }).evaluate(element => {
+    const panel = element.parentElement?.parentElement
+    const details = panel?.nextElementSibling
+    const panelBox = panel?.getBoundingClientRect()
+    const detailsBox = details?.getBoundingClientRect()
+    return {
+      sideBySide: Boolean(panelBox && detailsBox && Math.abs(panelBox.top - detailsBox.top) < 2),
+      detailsWider: Boolean(panelBox && detailsBox && detailsBox.width > panelBox.width),
+    }
+  })
+  expect(layout).toEqual({ sideBySide: true, detailsWider: true })
 
   await page.getByLabel('Код', { exact: true }).fill('external_id')
   await page.getByLabel('Название', { exact: true }).fill('Внешний идентификатор')
-  await page.getByLabel('Regex (необязательно)').fill('^[A-Z0-9]{6}$')
   await page.getByLabel('Required', { exact: true }).check()
   await page.getByLabel('Match key', { exact: true }).check()
   await page.getByLabel('Unique per entity', { exact: true }).check()
   await page.getByRole('button', { name: 'Добавить атрибут', exact: true }).click()
-  await expect(page.getByText('Атрибут добавлен в draft')).toBeVisible()
+  await expect(page.getByText('Атрибут добавлен в черновую версию')).toBeVisible()
   await expect(page.getByText('external_id', { exact: true }).first()).toBeVisible()
+  const attributesTable = page.getByRole('table').filter({ has: page.getByText('external_id', { exact: true }) })
+  await expect(attributesTable.getByRole('columnheader', { name: 'Проверки', exact: true })).toBeVisible()
+  await expect(attributesTable.getByRole('columnheader', { name: 'Regex', exact: true })).toHaveCount(0)
+  await expect(attributesTable.getByRole('cell', { name: 'нет', exact: true }).last()).toBeVisible()
 
   await page.getByLabel('Код', { exact: true }).fill('display_name')
   await page.getByLabel('Название', { exact: true }).fill('Наименование')
@@ -117,16 +135,52 @@ test('полный сценарий MDM на живом бэкенде', async (
 
   await page.getByRole('button', { name: 'Опубликовать', exact: true }).click()
   await expect(page.getByText('Опубликована версия 1')).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Опубликовать', exact: true })).toBeDisabled()
-  await expect(page.getByText('Публикация недоступна: нет draft-версии.')).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Создать draft', exact: true })).toBeEnabled()
+  await expect(page.getByRole('button', { name: 'Опубликовать', exact: true })).toHaveCount(0)
+  await expect(page.getByText('Публикация недоступна: нет draft-версии.')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Создать новую версию', exact: true })).toBeEnabled()
+  await expect(page.getByRole('button', { name: 'Создать новую версию', exact: true })).toHaveAttribute('title', 'Создать следующую черновую версию')
   await page.getByRole('tab', { name: 'История версий', exact: true }).click()
   await expect(page.getByRole('cell', { name: 'v1', exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Показать атрибуты', exact: true }).click()
   await expect(page.getByRole('cell', { name: 'phones Телефоны', exact: true })).toBeVisible()
+  const historyAttributes = page.getByRole('table').filter({ has: page.getByRole('cell', { name: 'phones Телефоны', exact: true }) })
+  await expect(historyAttributes.getByRole('columnheader', { name: 'Проверки', exact: true })).toBeVisible()
+  await expect(historyAttributes.getByRole('columnheader', { name: 'Regex', exact: true })).toHaveCount(0)
   await page.getByRole('tab', { name: 'Текущая схема', exact: true }).click()
 
-  await page.getByRole('link', { name: 'Create-request', exact: true }).click()
+  await page.getByRole('button', { name: 'Создать новую версию', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Черновая версия v2', exact: true })).toBeVisible()
+  const draftAttributes = page.getByRole('table').filter({
+    has: page.getByRole('button', { name: 'Изменить', exact: true }),
+  })
+  const publishedAttributes = page.getByRole('table').filter({
+    has: page.getByRole('cell', { name: 'display_name Наименование', exact: true }),
+    hasNot: page.getByRole('button', { name: 'Изменить', exact: true }),
+  })
+  await expect(draftAttributes.getByRole('cell', { name: 'display_name Наименование', exact: true })).toBeVisible()
+  await expect(draftAttributes.getByRole('cell', { name: 'phones Телефоны', exact: true })).toBeVisible()
+  const displayNameRow = draftAttributes.getByRole('row').filter({
+    has: page.getByRole('cell', { name: 'display_name Наименование', exact: true }),
+  })
+  await displayNameRow.getByRole('button', { name: 'Изменить', exact: true }).click()
+  await expect(page.getByLabel('Код', { exact: true })).toHaveAttribute('readonly', '')
+  await page.getByLabel('Название', { exact: true }).fill('Полное наименование')
+  await page.getByRole('button', { name: 'Сохранить изменения', exact: true }).click()
+  await expect(page.getByText('Атрибут display_name обновлён в черновой версии')).toBeVisible()
+  await expect(draftAttributes.getByRole('cell', { name: 'display_name Полное наименование', exact: true })).toBeVisible()
+  await expect(publishedAttributes.getByRole('cell', { name: 'display_name Наименование', exact: true })).toBeVisible()
+  const addressRow = draftAttributes.getByRole('row').filter({
+    has: page.getByRole('cell', { name: 'address Адрес', exact: true }),
+  })
+  await addressRow.getByRole('button', { name: 'Удалить', exact: true }).click()
+  await expect(page.getByText('Атрибут address удалён из черновой версии')).toBeVisible()
+  await expect(draftAttributes.getByRole('cell', { name: 'address Адрес', exact: true })).toHaveCount(0)
+  await expect(publishedAttributes.getByRole('cell', { name: 'address Адрес', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Опубликовать', exact: true }).click()
+  await expect(page.getByText('Опубликована версия 2')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Черновая версия v2', exact: true })).toHaveCount(0)
+
+  await page.getByRole('link', { name: 'Запросы', exact: true }).click()
   await page.getByLabel('Source system', { exact: true }).fill(sourceSystem)
   await page.getByLabel('Source request ID').fill(requestId)
   await page.getByLabel('Сущность', { exact: true }).selectOption(entityCode)
@@ -144,7 +198,7 @@ test('полный сценарий MDM на живом бэкенде', async (
   await expect(page.getByText('OK_EXISTING', { exact: true })).toBeVisible()
   await expect(page.locator('.font-mono.text-lg')).toHaveText(goldenKey)
   await page.getByRole('button', { name: 'Новый request ID' }).click()
-  await page.getByLabel('Attributes JSON', { exact: true }).fill(JSON.stringify({ external_id: 'bad', display_name: '' }, null, 2))
+  await page.getByLabel('Attributes JSON', { exact: true }).fill(JSON.stringify({ external_id: 'E2E003' }, null, 2))
   await page.getByRole('button', { name: 'Выполнить create-request' }).click()
   await expect(page.getByText('REJECTED', { exact: true })).toBeVisible()
   await expect(page.getByText('Ошибки валидации')).toBeVisible()
@@ -209,14 +263,14 @@ test('полный сценарий MDM на живом бэкенде', async (
   await expect(page.getByText('Сохранена версия 3')).toBeVisible()
   await expect(page.getByText('Срочное наименование', { exact: true }).last()).toBeVisible()
 
-  await page.getByRole('link', { name: 'Импорт CSV', exact: true }).click()
+  await page.getByRole('link', { name: 'Импорт', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Импорт CSV', exact: true })).toBeVisible()
   await page.getByLabel('Сущность', { exact: true }).selectOption(entityCode)
   await page.getByLabel('Source system', { exact: true }).fill('e2e-csv')
   await page.getByLabel('CSV-файл').setInputFiles({
     name: 'vendors.csv',
     mimeType: 'text/csv',
-    buffer: Buffer.from('external_id,display_name\nIMP001,Импортированный поставщик\nbad,Некорректный идентификатор\n', 'utf8'),
+    buffer: Buffer.from('external_id,display_name\nIMP001,Импортированный поставщик\nIMP002,\n', 'utf8'),
   })
   await page.getByRole('button', { name: 'Импортировать', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'REJECTED-строки' })).toBeVisible()
@@ -225,10 +279,10 @@ test('полный сценарий MDM на живом бэкенде', async (
   await expect(page.getByText('Отклонено', { exact: true }).locator('..').getByText('1', { exact: true })).toBeVisible()
   await expect(page.getByText('bad,', { exact: false })).toHaveCount(0)
   await expect(page.getByRole('cell', { name: '2', exact: true })).toBeVisible()
-  await expect(page.locator('tbody').getByText(/external_id/)).toBeVisible()
+  await expect(page.locator('tbody').getByText(/display_name/)).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('csv-report.png'), fullPage: true })
 
-  await page.getByRole('link', { name: 'Outbox', exact: true }).click()
+  await page.getByRole('link', { name: 'События', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Outbox', exact: true })).toBeVisible()
   await page.getByLabel('Сущность', { exact: true }).selectOption(entityCode)
   await expect(page.getByRole('cell', { name: goldenKey, exact: true }).first()).toBeVisible()
@@ -372,4 +426,50 @@ test('keyset-список, фильтр и история одним запро�
   expect(asOfRequests).toEqual([])
   expect(consoleErrors).toEqual([])
   expect(pageErrors).toEqual([])
+})
+
+
+test('навигация, заглушки и типы данных на живом API', async ({ page }) => {
+  const consoleErrors: string[] = []
+  const pageErrors: string[] = []
+  const notFound: string[] = []
+  page.on('console', message => { if (message.type() === 'error') consoleErrors.push(message.text()) })
+  page.on('pageerror', error => pageErrors.push(error.message))
+  page.on('response', response => { if (response.status() === 404) notFound.push(response.url()) })
+
+  const response = await page.request.get('http://localhost:8080/api/metamodel/shared-types')
+  expect(response.status()).toBe(200)
+  const sharedTypes = await response.json() as { code: string; name: string; fields: string }[]
+
+  await page.goto('/metamodel')
+  const links = page.getByRole('navigation', { name: 'Основная навигация' }).getByRole('link')
+  await expect(links).toHaveText([
+    'Метамодель', 'Записи', 'Запросы', 'Импорт', 'Экспорт', 'События', 'Проверки', 'Типы данных',
+  ])
+
+  await page.getByRole('link', { name: 'Экспорт', exact: true }).click()
+  await expect(page).toHaveURL(/\/export$/)
+  await expect(page.getByRole('heading', { name: 'Экспорт', exact: true })).toBeVisible()
+  await expect(page.getByText('Раздел в разработке. API пока не реализован.', { exact: true })).toBeVisible()
+
+  await page.getByRole('link', { name: 'Проверки', exact: true }).click()
+  await expect(page).toHaveURL(/\/checks$/)
+  await expect(page.getByRole('heading', { name: 'Проверки', exact: true })).toBeVisible()
+  await expect(page.getByText('Раздел в разработке. API пока не реализован.', { exact: true })).toBeVisible()
+
+  await page.getByRole('link', { name: 'Типы данных', exact: true }).click()
+  await expect(page).toHaveURL(/\/types$/)
+  await expect(page.getByRole('heading', { name: 'Типы данных', exact: true })).toBeVisible()
+  if (sharedTypes.length) {
+    await expect(page.locator('tbody tr')).toHaveCount(sharedTypes.length)
+    for (const type of sharedTypes) {
+      await expect(page.getByRole('cell', { name: type.code, exact: true })).toBeVisible()
+    }
+  } else {
+    await expect(page.getByText('Типы данных не найдены', { exact: true })).toBeVisible()
+  }
+
+  expect(consoleErrors).toEqual([])
+  expect(pageErrors).toEqual([])
+  expect(notFound).toEqual([])
 })

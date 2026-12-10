@@ -6,7 +6,9 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -89,7 +91,7 @@ class ApiContractTest {
     void metamodelResponsesUseSnakeCase() throws Exception {
         EntityRow entity = new EntityRow(1, "legal_entity", "Юридическое лицо", "flat", "LE", "active");
         AttributeRow attribute = new AttributeRow(1, "inn", "ИНН", "string", true, true, true,
-                false, false, null, null, null, "{\"regex\":\"^\\\\d{10}$\"}", false);
+                false, false, null, null, null, null, "{\"regex\":\"^\\\\d{10}$\"}", false);
         when(metamodelService.describe("legal_entity")).thenReturn(Map.of(
                 "entity", entity,
                 "published", Map.of("version", 1, "attributes", List.of(attribute))));
@@ -120,5 +122,49 @@ class ApiContractTest {
                         .content("{\"code\":\"legal_entity\",\"name\":\"Юридическое лицо\","
                                 + "\"kind\":\"flat\",\"key_prefix\":\"LE\"}"))
                 .andExpect(status().isCreated());
+    }
+
+    @Test
+    void deleteDraftEndpointReturnsJson() throws Exception {
+        when(metamodelService.deleteDraft("legal_entity")).thenReturn(3);
+        metamodelMvc.perform(delete("/api/metamodel/entities/legal_entity/draft"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.deleted_version").value(3));
+    }
+
+    @Test
+    void saveDraftEndpointReturnsSnakeCaseVersion() throws Exception {
+        when(metamodelService.saveDraft(eq("legal_entity"), any())).thenReturn(3);
+        metamodelMvc.perform(put("/api/metamodel/entities/legal_entity/draft")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"attributes\":[{\"code\":\"inn\",\"name\":\"ИНН\","
+                                + "\"data_type\":\"string\",\"required\":true}]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.version").value(3));
+    }
+
+    @Test
+    void draftAttributeEndpointsReturnJsonAndDomainStatuses() throws Exception {
+        metamodelMvc.perform(put("/api/metamodel/entities/legal_entity/draft/attributes/inn")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"code\":\"inn\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.updated").value("inn"));
+        metamodelMvc.perform(delete("/api/metamodel/entities/legal_entity/draft/attributes/inn"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.deleted").value("inn"));
+
+        doThrow(new ApiException("код атрибута в пути и теле не совпадает"))
+                .when(metamodelService).updateAttribute(eq("legal_entity"), eq("inn"), any());
+        metamodelMvc.perform(put("/api/metamodel/entities/legal_entity/draft/attributes/inn")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"code\":\"other\"}"))
+                .andExpect(status().isBadRequest());
+        doThrow(ApiException.notFound("атрибут не найден в draft: inn"))
+                .when(metamodelService).deleteAttribute("legal_entity", "inn");
+        metamodelMvc.perform(delete("/api/metamodel/entities/legal_entity/draft/attributes/inn"))
+                .andExpect(status().isNotFound());
+        doThrow(ApiException.conflict("нет черновика"))
+                .when(metamodelService).deleteAttribute("no_draft", "inn");
+        metamodelMvc.perform(delete("/api/metamodel/entities/no_draft/draft/attributes/inn"))
+                .andExpect(status().isConflict());
     }
 }
