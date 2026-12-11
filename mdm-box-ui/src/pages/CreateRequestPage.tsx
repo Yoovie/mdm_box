@@ -13,11 +13,12 @@ const resultStyles = { OK_NEW: 'success', OK_EXISTING: 'warning', REJECTED: 'des
 
 export function CreateRequestPage() {
   const entities = useQuery({ queryKey: ['entities'], queryFn: api.entities })
+  const activeEntities = (entities.data ?? []).filter(item => item.status !== 'archived')
   const [form, setForm] = useState({ sourceSystem: 'ui', requestId: `ui-${Date.now()}`, entity: '' })
   const [attributes, setAttributes] = useState('{\n  "inn": "7707083893",\n  "name_full": "ООО Ромашка"\n}')
   const [formError, setFormError] = useState('')
   const [result, setResult] = useState<CreateResult | null>(null)
-  useEffect(() => { if (!form.entity && entities.data?.length) setForm(value => ({ ...value, entity: entities.data[0].code })) }, [entities.data, form.entity])
+  useEffect(() => { if (activeEntities.length) setForm(value => activeEntities.some(item => item.code === value.entity) ? value : { ...value, entity: activeEntities[0].code }) }, [activeEntities])
   const create = useMutation({ mutationFn: api.createRequest, onSuccess: data => { setResult(data); setFormError('') }, onError: error => { setFormError(errorText(error)); setResult(null) } })
 
   function submit(event: FormEvent) {
@@ -34,7 +35,7 @@ export function CreateRequestPage() {
   return <><PageHeader title="Create-request" description="Search-before-create с идемпотентностью по source_request_id" />
     <div className="grid grid-cols-[minmax(0,1fr)_380px] gap-5 p-6">
       <Panel><PanelHeader><PanelTitle>Параметры запроса</PanelTitle><PanelDescription>Повтор с тем же request ID вернёт сохранённый результат.</PanelDescription></PanelHeader><PanelContent><form onSubmit={submit} className="space-y-4">
-        <div className="grid grid-cols-2 gap-3"><div><Label htmlFor="create-source">Source system</Label><Input id="create-source" value={form.sourceSystem} onChange={e => setForm({ ...form, sourceSystem: e.target.value })} /></div><div><Label htmlFor="create-entity">Сущность</Label><Select id="create-entity" value={form.entity} onChange={e => setForm({ ...form, entity: e.target.value })}><option value="">Выберите сущность</option>{entities.data?.map(item => <option key={item.code} value={item.code}>{item.code}</option>)}</Select></div></div>
+        <div className="grid grid-cols-2 gap-3"><div><Label htmlFor="create-source">Source system</Label><Input id="create-source" value={form.sourceSystem} onChange={e => setForm({ ...form, sourceSystem: e.target.value })} /></div><div><Label htmlFor="create-entity">Сущность</Label><Select id="create-entity" value={form.entity} onChange={e => setForm({ ...form, entity: e.target.value })}><option value="">Выберите сущность</option>{activeEntities.map(item => <option key={item.code} value={item.code}>{item.code}</option>)}</Select></div></div>
         <div><Label htmlFor="create-request-id">Source request ID</Label><Input id="create-request-id" className="mono" value={form.requestId} onChange={e => setForm({ ...form, requestId: e.target.value })} /></div>
         <div><Label htmlFor="create-attributes">Attributes JSON</Label><Textarea id="create-attributes" className="min-h-64" value={attributes} onChange={e => setAttributes(e.target.value)} /></div>
         {formError && <ErrorAlert>{formError}</ErrorAlert>}

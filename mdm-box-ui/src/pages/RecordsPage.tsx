@@ -18,6 +18,7 @@ function valueText(value: unknown) { return typeof value === 'object' ? JSON.str
 export function RecordsPage() {
   const queryClient = useQueryClient()
   const entities = useQuery({ queryKey: ['entities'], queryFn: api.entities })
+  const activeEntities = (entities.data ?? []).filter(item => item.status !== 'archived')
   const [entity, setEntity] = useState('')
   const [goldenKey, setGoldenKey] = useState('')
   const [search, setSearch] = useState<{ entity: string; key: string } | null>(null)
@@ -35,8 +36,8 @@ export function RecordsPage() {
   const [notice, setNotice] = useState('')
 
   useEffect(() => {
-    if (entities.data?.length) setEntity(value => value || entities.data[0].code)
-  }, [entities.data])
+    if (activeEntities.length) setEntity(value => activeEntities.some(item => item.code === value) ? value : activeEntities[0].code)
+  }, [activeEntities])
 
   const description = useQuery({ queryKey: ['entity', entity], queryFn: () => api.entity(entity), enabled: Boolean(entity) })
   const schemaAttributes = description.data?.published?.attributes || []
@@ -125,7 +126,7 @@ export function RecordsPage() {
     <div className="space-y-5 p-6">
       {entities.error && <ErrorAlert>{errorText(entities.error)}</ErrorAlert>}
       <Panel><PanelContent className="grid grid-cols-[280px_1fr] items-end gap-4">
-        <div><Label htmlFor="record-entity">Сущность</Label><Select id="record-entity" value={entity} disabled={entities.isLoading} onChange={event => selectEntity(event.target.value)}><option value="">Выберите сущность</option>{entities.data?.map(item => <option key={item.code} value={item.code}>{item.code}</option>)}</Select></div>
+        <div><Label htmlFor="record-entity">Сущность</Label><Select id="record-entity" value={entity} disabled={entities.isLoading} onChange={event => selectEntity(event.target.value)}><option value="">Выберите сущность</option>{activeEntities.map(item => <option key={item.code} value={item.code}>{item.code}</option>)}</Select></div>
         <form onSubmit={submitSearch} className="grid grid-cols-[1fr_auto] items-end gap-3"><div><Label htmlFor="golden-key">Golden key</Label><Input id="golden-key" className="mono" value={goldenKey} onChange={event => setGoldenKey(event.target.value)} placeholder={selectedEntity ? `${selectedEntity.key_prefix}-000001` : 'PREFIX-000001'} /></div><Button type="submit"><Search className="h-4 w-4" />Найти</Button></form>
       </PanelContent></Panel>
 

@@ -6,8 +6,11 @@ import java.util.Map;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestPart;
@@ -48,6 +51,22 @@ public class ContentPackController {
         return ResponseEntity.status(HttpStatus.CREATED).body(Map.of("code", req.code()));
     }
 
+    @PutMapping("/shared-types/{code}")
+    public Map<String, Object> updateSharedType(@PathVariable String code,
+                                                @RequestBody CreateSharedTypeRequest req) {
+        if (req.code() != null && !req.code().isBlank() && !req.code().equals(code)) {
+            throw new io.mdmbox.common.ApiException("код типа в URL и теле запроса не совпадает");
+        }
+        metamodel.updateSharedType(code, req.name(), toJson(req.fields()));
+        return Map.of("code", code);
+    }
+
+    @DeleteMapping("/shared-types/{code}")
+    public Map<String, Object> deleteSharedType(@PathVariable String code) {
+        metamodel.deleteSharedType(code);
+        return Map.of("deleted", code);
+    }
+
     private String toJson(Object value) {
         if (value == null) throw new io.mdmbox.common.ApiException("fields обязателен");
         try {
@@ -66,6 +85,22 @@ public class ContentPackController {
     public ResponseEntity<Map<String, Object>> createEnumType(@RequestBody CreateEnumTypeRequest req) {
         metamodel.createEnumType(req.code(), req.name(), req.options());
         return ResponseEntity.status(HttpStatus.CREATED).body(Map.of("code", req.code()));
+    }
+
+    @PutMapping("/enum-types/{code}")
+    public Map<String, Object> updateEnumType(@PathVariable String code,
+                                              @RequestBody CreateEnumTypeRequest req) {
+        if (req.code() != null && !req.code().isBlank() && !req.code().equals(code)) {
+            throw new io.mdmbox.common.ApiException("код перечисления в URL и теле запроса не совпадает");
+        }
+        metamodel.updateEnumType(code, req.name(), req.options());
+        return Map.of("code", code);
+    }
+
+    @DeleteMapping("/enum-types/{code}")
+    public Map<String, Object> deleteEnumType(@PathVariable String code) {
+        metamodel.deleteEnumType(code);
+        return Map.of("deleted", code);
     }
 
     public record CreateSharedTypeRequest(String code, String name, List<Map<String, Object>> fields) {}

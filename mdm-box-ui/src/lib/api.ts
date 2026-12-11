@@ -183,9 +183,17 @@ export const api = {
   sharedTypes: () => request<SharedType[]>('/api/metamodel/shared-types'),
   createSharedType: (body: { code: string; name: string; fields: unknown[] }) =>
     request<{ code: string }>('/api/metamodel/shared-types', json('POST', body)),
+  updateSharedType: (code: string, body: { code?: string; name: string; fields: unknown[] }) =>
+    request<{ code: string }>(`/api/metamodel/shared-types/${encodeURIComponent(code)}`, json('PUT', body)),
+  deleteSharedType: (code: string) =>
+    request<{ deleted: string }>(`/api/metamodel/shared-types/${encodeURIComponent(code)}`, { method: 'DELETE' }),
   enumTypes: () => request<EnumType[]>('/api/metamodel/enum-types'),
   createEnumType: (body: { code: string; name: string; options: string[] }) =>
     request<{ code: string }>('/api/metamodel/enum-types', json('POST', body)),
+  updateEnumType: (code: string, body: { code?: string; name: string; options: string[] }) =>
+    request<{ code: string }>(`/api/metamodel/enum-types/${encodeURIComponent(code)}`, json('PUT', body)),
+  deleteEnumType: (code: string) =>
+    request<{ deleted: string }>(`/api/metamodel/enum-types/${encodeURIComponent(code)}`, { method: 'DELETE' }),
   importContentPack: (file: File) => {
     const form = new FormData()
     form.append('file', file)

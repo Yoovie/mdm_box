@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Plus } from 'lucide-react'
+import { Pencil, Plus, Trash2 } from 'lucide-react'
 import { api, type EnumType, type SharedType } from '@/lib/api'
 import { PageHeader } from '@/components/Layout'
 import { Badge } from '@/components/ui/badge'
@@ -50,6 +50,8 @@ export function TypesPage() {
   const enums = useQuery({ queryKey: ['enum-types'], queryFn: api.enumTypes })
   const [showCreate, setShowCreate] = useState(false)
   const [showEnumCreate, setShowEnumCreate] = useState(false)
+  const [editingType, setEditingType] = useState<string | null>(null)
+  const [editingEnum, setEditingEnum] = useState<string | null>(null)
   const [form, setForm] = useState({ code: '', name: '', fields: defaultFields })
   const [enumForm, setEnumForm] = useState({ code: '', name: '', options: '' })
   const [error, setError] = useState('')
@@ -57,14 +59,47 @@ export function TypesPage() {
 
   const createType = useMutation({
     mutationFn: () => api.createSharedType({ code: form.code, name: form.name, fields: JSON.parse(form.fields) }),
-    onSuccess: () => { setNotice(`Тип ${form.code} создан`); setError(''); setShowCreate(false); setForm({ code: '', name: '', fields: defaultFields }); void queryClient.invalidateQueries({ queryKey: ['shared-types'] }) },
+    onSuccess: () => { setNotice(`Тип ${form.code} создан`); setError(''); setShowCreate(false); setEditingType(null); setForm({ code: '', name: '', fields: defaultFields }); void queryClient.invalidateQueries({ queryKey: ['shared-types'] }) },
+    onError: (e: unknown) => { setError(errorText(e)); setNotice('') },
+  })
+  const updateType = useMutation({
+    mutationFn: () => api.updateSharedType(editingType!, { code: form.code, name: form.name, fields: JSON.parse(form.fields) }),
+    onSuccess: () => { setNotice(`Тип ${form.code} сохранён`); setError(''); setShowCreate(false); setEditingType(null); setForm({ code: '', name: '', fields: defaultFields }); void queryClient.invalidateQueries({ queryKey: ['shared-types'] }) },
+    onError: (e: unknown) => { setError(errorText(e)); setNotice('') },
+  })
+  const deleteType = useMutation({
+    mutationFn: (code: string) => api.deleteSharedType(code),
+    onSuccess: (_, code) => { setNotice(`Тип ${code} удалён`); setError(''); void queryClient.invalidateQueries({ queryKey: ['shared-types'] }) },
     onError: (e: unknown) => { setError(errorText(e)); setNotice('') },
   })
   const createEnum = useMutation({
     mutationFn: () => api.createEnumType({ code: enumForm.code, name: enumForm.name, options: enumForm.options.split(/[\n,]+/).map(v => v.trim()).filter(Boolean) }),
-    onSuccess: () => { setNotice(`Перечисление ${enumForm.code} создано`); setError(''); setShowEnumCreate(false); setEnumForm({ code: '', name: '', options: '' }); void queryClient.invalidateQueries({ queryKey: ['enum-types'] }) },
+    onSuccess: () => { setNotice(`Перечисление ${enumForm.code} создано`); setError(''); setShowEnumCreate(false); setEditingEnum(null); setEnumForm({ code: '', name: '', options: '' }); void queryClient.invalidateQueries({ queryKey: ['enum-types'] }) },
     onError: (e: unknown) => { setError(errorText(e)); setNotice('') },
   })
+  const updateEnum = useMutation({
+    mutationFn: () => api.updateEnumType(editingEnum!, { code: enumForm.code, name: enumForm.name, options: enumForm.options.split(/[\n,]+/).map(v => v.trim()).filter(Boolean) }),
+    onSuccess: () => { setNotice(`Перечисление ${enumForm.code} сохранено`); setError(''); setShowEnumCreate(false); setEditingEnum(null); setEnumForm({ code: '', name: '', options: '' }); void queryClient.invalidateQueries({ queryKey: ['enum-types'] }) },
+    onError: (e: unknown) => { setError(errorText(e)); setNotice('') },
+  })
+  const deleteEnum = useMutation({
+    mutationFn: (code: string) => api.deleteEnumType(code),
+    onSuccess: (_, code) => { setNotice(`Перечисление ${code} удалено`); setError(''); void queryClient.invalidateQueries({ queryKey: ['enum-types'] }) },
+    onError: (e: unknown) => { setError(errorText(e)); setNotice('') },
+  })
+
+  function startEditEnum(type: EnumType) {
+    setError(''); setNotice(''); setEditingEnum(type.code); setShowEnumCreate(true)
+    setEnumForm({ code: type.code, name: type.name, options: type.options.join('\n') })
+  }
+  function startEditType(type: SharedType) {
+    setError(''); setNotice(''); setEditingType(type.code); setShowCreate(true)
+    let formatted = type.fields
+    try { formatted = JSON.stringify(JSON.parse(type.fields), null, 2) } catch { /* keep raw */ }
+    setForm({ code: type.code, name: type.name, fields: formatted })
+  }
+  function cancelEnumForm() { setShowEnumCreate(false); setEditingEnum(null); setEnumForm({ code: '', name: '', options: '' }) }
+  function cancelTypeForm() { setShowCreate(false); setEditingType(null); setForm({ code: '', name: '', fields: defaultFields }) }
 
   function submit(event: FormEvent) {
     event.preventDefault(); setError(''); setNotice('')
@@ -74,7 +109,7 @@ export function TypesPage() {
       const parsed = JSON.parse(form.fields)
       if (!Array.isArray(parsed) || parsed.length === 0) return setError('Поля должны быть непустым JSON-массивом')
     } catch { return setError('Поля: некорректный JSON') }
-    createType.mutate()
+    if (editingType) updateType.mutate(); else createType.mutate()
   }
   function submitEnum(event: FormEvent) {
     event.preventDefault(); setError(''); setNotice('')
@@ -83,7 +118,7 @@ export function TypesPage() {
     const options = enumForm.options.split(/[\n,]+/).map(v => v.trim()).filter(Boolean)
     if (!options.length) return setError('Добавьте хотя бы один вариант')
     if (new Set(options).size !== options.length) return setError('Варианты перечисления не должны повторяться')
-    createEnum.mutate()
+    if (editingEnum) updateEnum.mutate(); else createEnum.mutate()
   }
 
   const colCode = 'w-[260px]'
@@ -116,13 +151,13 @@ export function TypesPage() {
         <PanelHeader className="pb-3">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-3"><PanelTitle>Перечисления</PanelTitle><Badge variant="secondary">{enums.data?.length ?? 0}</Badge></div>
-            <Button size="sm" variant="outline" onClick={() => { setShowEnumCreate(!showEnumCreate); setError(''); setNotice('') }}><Plus className="h-4 w-4" />{showEnumCreate ? 'Скрыть форму' : 'Новое перечисление'}</Button>
+            <Button size="sm" variant="outline" onClick={() => { if (showEnumCreate && !editingEnum) { cancelEnumForm() } else { setShowEnumCreate(!showEnumCreate); setEditingEnum(null); setEnumForm({ code: '', name: '', options: '' }); setError(''); setNotice('') } }}><Plus className="h-4 w-4" />{showEnumCreate && !editingEnum ? 'Скрыть форму' : 'Новое перечисление'}</Button>
           </div>
         </PanelHeader>
         <PanelContent className="p-0">
           {showEnumCreate && <form onSubmit={submitEnum} className="border-b bg-slate-50/50 p-4 space-y-4">
             <div className="grid gap-4 md:grid-cols-2">
-              <div className="space-y-1.5"><Label htmlFor="enum-code">Код</Label><Input id="enum-code" value={enumForm.code} onChange={e => setEnumForm({ ...enumForm, code: e.target.value })} placeholder="legal_entity_status" /></div>
+              <div className="space-y-1.5"><Label htmlFor="enum-code">Код</Label><Input id="enum-code" value={enumForm.code} disabled={!!editingEnum} onChange={e => setEnumForm({ ...enumForm, code: e.target.value })} placeholder="legal_entity_status" /></div>
               <div className="space-y-1.5"><Label htmlFor="enum-name">Описание</Label><Input id="enum-name" value={enumForm.name} onChange={e => setEnumForm({ ...enumForm, name: e.target.value })} placeholder="Статус юридического лица" /></div>
             </div>
             <div className="space-y-1.5">
@@ -130,16 +165,20 @@ export function TypesPage() {
               <Textarea id="enum-options" className="min-h-[100px] font-mono text-xs leading-5" value={enumForm.options} onChange={e => setEnumForm({ ...enumForm, options: e.target.value })} placeholder={"active\narchived"} />
               <p className="text-xs text-muted-foreground">Один вариант на строку или через запятую.</p>
             </div>
-            <div className="flex gap-2"><Button type="button" variant="outline" onClick={() => setShowEnumCreate(false)}>Отмена</Button><Button type="submit" disabled={createEnum.isPending}>{createEnum.isPending ? 'Сохранение…' : 'Сохранить'}</Button></div>
+            <div className="flex gap-2"><Button type="button" variant="outline" onClick={cancelEnumForm}>Отмена</Button><Button type="submit" disabled={createEnum.isPending || updateEnum.isPending}>{(createEnum.isPending || updateEnum.isPending) ? 'Сохранение…' : 'Сохранить'}</Button></div>
           </form>}
 
           {enums.isLoading ? <div className="p-4"><Loading label="Загрузка перечислений…" /></div> : enums.error ? <div className="p-4"><ErrorAlert>{errorText(enums.error)}</ErrorAlert></div> : !enums.data?.length ? <Empty>Перечисления не найдены</Empty> :
             <Table className="table-fixed">
-              <TableHeader><TableRow><TableHead className={colCode}>Код</TableHead><TableHead className={colDesc}>Описание</TableHead><TableHead>Варианты</TableHead></TableRow></TableHeader>
+              <TableHeader><TableRow><TableHead className={colCode}>Код</TableHead><TableHead className={colDesc}>Описание</TableHead><TableHead>Варианты</TableHead><TableHead className="w-[120px] text-right">Действия</TableHead></TableRow></TableHeader>
               <TableBody>{enums.data.map((type: EnumType) => <TableRow key={type.code}>
                 <TableCell className="mono text-sm font-medium">{type.code}</TableCell>
                 <TableCell className="text-muted-foreground">{type.name}</TableCell>
                 <TableCell><div className="flex flex-wrap gap-1.5">{type.options.map((option, index) => <span key={`${index}-${option}`} className="rounded-md border bg-slate-50 px-2 py-0.5 text-xs text-slate-700">{option}</span>)}</div></TableCell>
+                <TableCell className="text-right"><div className="flex justify-end gap-1">
+                  <Button size="sm" variant="ghost" className="h-8 w-8 p-0" title="Редактировать" onClick={() => startEditEnum(type)}><Pencil className="h-4 w-4" /></Button>
+                  <Button size="sm" variant="ghost" className="h-8 w-8 p-0 text-red-600 hover:text-red-700" title="Удалить" disabled={deleteEnum.isPending} onClick={() => { if (confirm(`Удалить перечисление ${type.code}?`)) deleteEnum.mutate(type.code) }}><Trash2 className="h-4 w-4" /></Button>
+                </div></TableCell>
               </TableRow>)}</TableBody>
             </Table>}
         </PanelContent>
@@ -149,13 +188,13 @@ export function TypesPage() {
         <PanelHeader className="pb-3">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-3"><PanelTitle>Структурированные</PanelTitle><Badge variant="secondary">{types.data?.length ?? 0}</Badge></div>
-            <Button size="sm" variant="outline" onClick={() => { setShowCreate(!showCreate); setError(''); setNotice('') }}><Plus className="h-4 w-4" />{showCreate ? 'Скрыть форму' : 'Новый тип'}</Button>
+            <Button size="sm" variant="outline" onClick={() => { if (showCreate && !editingType) { cancelTypeForm() } else { setShowCreate(!showCreate); setEditingType(null); setForm({ code: '', name: '', fields: defaultFields }); setError(''); setNotice('') } }}><Plus className="h-4 w-4" />{showCreate && !editingType ? 'Скрыть форму' : 'Новый тип'}</Button>
           </div>
         </PanelHeader>
         <PanelContent className="p-0">
           {showCreate && <form onSubmit={submit} className="border-b bg-slate-50/50 p-4 space-y-4">
             <div className="grid gap-4 md:grid-cols-2">
-              <div className="space-y-1.5"><Label htmlFor="type-code">Код</Label><Input id="type-code" value={form.code} onChange={e => setForm({ ...form, code: e.target.value })} placeholder="address" /></div>
+              <div className="space-y-1.5"><Label htmlFor="type-code">Код</Label><Input id="type-code" value={form.code} disabled={!!editingType} onChange={e => setForm({ ...form, code: e.target.value })} placeholder="address" /></div>
               <div className="space-y-1.5"><Label htmlFor="type-name">Описание</Label><Input id="type-name" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} placeholder="Адрес" /></div>
             </div>
             <div className="space-y-1.5">
@@ -163,12 +202,12 @@ export function TypesPage() {
               <Textarea id="type-fields" className="min-h-[140px] font-mono text-xs leading-5" value={form.fields} onChange={e => setForm({ ...form, fields: e.target.value })} />
               <p className="text-xs text-muted-foreground">Массив объектов: <span className="mono">code</span>, <span className="mono">name</span>, <span className="mono">data_type</span>, <span className="mono">required</span>, <span className="mono">multiple</span>. Для перечисления: <span className="mono">data_type: "enum"</span> и <span className="mono">enum_type: "код_перечисления"</span> (или просто <span className="mono">data_type: "код_перечисления"</span>).</p>
             </div>
-            <div className="flex gap-2"><Button type="button" variant="outline" onClick={() => setShowCreate(false)}>Отмена</Button><Button type="submit" disabled={createType.isPending}>{createType.isPending ? 'Сохранение…' : 'Сохранить'}</Button></div>
+            <div className="flex gap-2"><Button type="button" variant="outline" onClick={cancelTypeForm}>Отмена</Button><Button type="submit" disabled={createType.isPending || updateType.isPending}>{(createType.isPending || updateType.isPending) ? 'Сохранение…' : 'Сохранить'}</Button></div>
           </form>}
 
           {types.isLoading ? <div className="p-4"><Loading label="Загрузка типов данных…" /></div> : types.error ? <div className="p-4"><ErrorAlert>{errorText(types.error)}</ErrorAlert></div> : !types.data?.length ? <Empty>Структурированные типы не найдены</Empty> :
             <Table className="table-fixed">
-              <TableHeader><TableRow><TableHead className={colCode}>Код</TableHead><TableHead className={colDesc}>Описание</TableHead><TableHead>Состав</TableHead></TableRow></TableHeader>
+              <TableHeader><TableRow><TableHead className={colCode}>Код</TableHead><TableHead className={colDesc}>Описание</TableHead><TableHead>Состав</TableHead><TableHead className="w-[120px] text-right">Действия</TableHead></TableRow></TableHeader>
               <TableBody>{types.data.map((type: SharedType) => {
                 const parsed = parseFields(type.fields)
                 return <TableRow key={type.code}>
@@ -177,6 +216,10 @@ export function TypesPage() {
                   <TableCell>
                     {parsed.error ? <span className="text-xs text-red-700">{parsed.error}</span> : parsed.fields.length ? <div className="flex flex-wrap gap-1.5">{parsed.fields.map((field, index) => <span key={`${index}-${field}`} className="mono rounded-md border bg-slate-50 px-2 py-0.5 text-xs text-slate-700">{field}</span>)}</div> : <span className="text-xs text-muted-foreground">Поля не описаны</span>}
                   </TableCell>
+                  <TableCell className="text-right"><div className="flex justify-end gap-1">
+                    <Button size="sm" variant="ghost" className="h-8 w-8 p-0" title="Редактировать" onClick={() => startEditType(type)}><Pencil className="h-4 w-4" /></Button>
+                    <Button size="sm" variant="ghost" className="h-8 w-8 p-0 text-red-600 hover:text-red-700" title="Удалить" disabled={deleteType.isPending} onClick={() => { if (confirm(`Удалить тип ${type.code}?`)) deleteType.mutate(type.code) }}><Trash2 className="h-4 w-4" /></Button>
+                  </div></TableCell>
                 </TableRow>
               })}</TableBody>
             </Table>}

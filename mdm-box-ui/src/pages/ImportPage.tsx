@@ -13,14 +13,15 @@ function errorText(error: unknown) { return error instanceof Error ? error.messa
 
 export function ImportPage() {
   const entities = useQuery({ queryKey: ['entities'], queryFn: api.entities })
+  const activeEntities = (entities.data ?? []).filter(item => item.status !== 'archived')
   const [entity, setEntity] = useState('')
   const [sourceSystem, setSourceSystem] = useState('legacy')
   const [file, setFile] = useState<File | null>(null)
   const [formError, setFormError] = useState('')
   const [report, setReport] = useState<CsvReport | null>(null)
   useEffect(() => {
-    if (entities.data?.length) setEntity(value => value || entities.data[0].code)
-  }, [entities.data])
+    if (activeEntities.length) setEntity(value => activeEntities.some(item => item.code === value) ? value : activeEntities[0].code)
+  }, [activeEntities])
   const importCsv = useMutation({
     mutationFn: () => api.importCsv(file!, sourceSystem, entity),
     onSuccess: data => { setReport(data); setFormError('') },
@@ -39,7 +40,7 @@ export function ImportPage() {
   return <><PageHeader title="Импорт CSV" description="Adoption-реплей через create-request с идемпотентностью «файл:строка»" />
     <div className="space-y-5 p-6">
       <Panel><PanelHeader><PanelTitle>Загрузка файла</PanelTitle><PanelDescription>Первая строка CSV должна содержать коды атрибутов.</PanelDescription></PanelHeader><PanelContent><form onSubmit={submit} className="grid grid-cols-[240px_240px_1fr_auto] items-end gap-3">
-        <div><Label htmlFor="import-entity">Сущность</Label><Select id="import-entity" value={entity} onChange={e => setEntity(e.target.value)}><option value="">Выберите сущность</option>{entities.data?.map(item => <option key={item.code} value={item.code}>{item.code}</option>)}</Select></div>
+        <div><Label htmlFor="import-entity">Сущность</Label><Select id="import-entity" value={entity} onChange={e => setEntity(e.target.value)}><option value="">Выберите сущность</option>{activeEntities.map(item => <option key={item.code} value={item.code}>{item.code}</option>)}</Select></div>
         <div><Label htmlFor="import-source">Source system</Label><Input id="import-source" value={sourceSystem} onChange={e => setSourceSystem(e.target.value)} /></div>
         <div><Label htmlFor="csv-file">CSV-файл</Label><Input id="csv-file" type="file" accept=".csv,text/csv" onChange={e => setFile(e.target.files?.[0] || null)} className="px-2 py-1.5" /></div>
         <Button type="submit" disabled={importCsv.isPending}><Upload className="h-4 w-4" />{importCsv.isPending ? 'Импорт…' : 'Импортировать'}</Button>

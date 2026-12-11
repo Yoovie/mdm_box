@@ -102,6 +102,20 @@ public class MetamodelRepository {
         return rows.stream().findFirst();
     }
 
+    public void updateSharedType(String code, String name, String fields) {
+        jdbc.update("UPDATE shared_type SET name = ?, fields = ?::jsonb WHERE code = ?", name, fields, code);
+    }
+
+    public int deleteSharedType(String code) {
+        return jdbc.update("DELETE FROM shared_type WHERE code = ?", code);
+    }
+
+    public int countAttributeUsagesBySharedType(String code) {
+        Integer count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM attribute WHERE composed_type = ?", Integer.class, code);
+        return count == null ? 0 : count;
+    }
+
     public List<SharedTypeRow> listSharedTypes() {
         return jdbc.query("SELECT * FROM shared_type ORDER BY code", SHARED_TYPE_MAPPER);
     }
@@ -120,8 +134,29 @@ public class MetamodelRepository {
         return rows.stream().findFirst();
     }
 
+    public void updateEnumType(String code, String name, String options) {
+        jdbc.update("UPDATE enum_type SET name = ?, options = ?::jsonb WHERE code = ?", name, options, code);
+    }
+
+    public int deleteEnumType(String code) {
+        return jdbc.update("DELETE FROM enum_type WHERE code = ?", code);
+    }
+
+    public int countAttributeUsagesByEnumType(String code) {
+        Integer count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM attribute WHERE enum_type = ?", Integer.class, code);
+        return count == null ? 0 : count;
+    }
+
     public List<EnumTypeRow> listEnumTypes() {
         return jdbc.query("SELECT * FROM enum_type ORDER BY code", ENUM_TYPE_MAPPER);
+    }
+
+    public int countSharedTypeFieldUsagesByEnumType(String code) {
+        Integer count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM shared_type WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(fields) f WHERE f->>'enum_type' = ? OR f->>'data_type' = ?)",
+                Integer.class, code, code);
+        return count == null ? 0 : count;
     }
 
     /** Новая draft-версия = max(version) + 1. */

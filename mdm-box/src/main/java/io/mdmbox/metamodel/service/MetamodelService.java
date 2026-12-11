@@ -251,6 +251,37 @@ public class MetamodelService {
 
     @Transactional
     public void createEnumType(String code, String name, List<String> options) {
+        validateEnumType(code, name, options);
+        if (repo.enumTypeExists(code)) {
+            throw ApiException.conflict("enum_type уже существует: " + code);
+        }
+        try {
+            repo.insertEnumType(code, name, toJson(options));
+        } catch (DataIntegrityViolationException e) {
+            throw ApiException.conflict("enum_type уже существует: " + code);
+        }
+    }
+
+    @Transactional
+    public void updateEnumType(String code, String name, List<String> options) {
+        validateEnumType(code, name, options);
+        repo.findEnumType(code).orElseThrow(() -> ApiException.notFound("enum_type " + code));
+        repo.updateEnumType(code, name, toJson(options));
+    }
+
+    @Transactional
+    public void deleteEnumType(String code) {
+        repo.findEnumType(code).orElseThrow(() -> ApiException.notFound("enum_type " + code));
+        int attrUsages = repo.countAttributeUsagesByEnumType(code);
+        int fieldUsages = repo.countSharedTypeFieldUsagesByEnumType(code);
+        if (attrUsages > 0 || fieldUsages > 0) {
+            throw ApiException.conflict("нельзя удалить enum_type " + code
+                    + ": используется атрибутами (" + attrUsages + ") и/или полями структурированных типов (" + fieldUsages + ")");
+        }
+        repo.deleteEnumType(code);
+    }
+
+    private void validateEnumType(String code, String name, List<String> options) {
         if (!ENTITY_CODE.matcher(code).matches()) {
             throw new ApiException("code enum_type должен быть ^[a-z][a-z0-9_]{0,49}$: " + code);
         }
@@ -263,24 +294,11 @@ public class MetamodelService {
         if (new HashSet<>(options).size() != options.size()) {
             throw new ApiException("enum_type содержит дублирующиеся options");
         }
-        if (repo.enumTypeExists(code)) {
-            throw ApiException.conflict("enum_type уже существует: " + code);
-        }
-        try {
-            repo.insertEnumType(code, name, toJson(options));
-        } catch (DataIntegrityViolationException e) {
-            throw ApiException.conflict("enum_type уже существует: " + code);
-        }
     }
 
     @Transactional
     public void createSharedType(String code, String name, String fieldsJson) {
-        if (!ENTITY_CODE.matcher(code).matches()) {
-            throw new ApiException("code shared_type должен быть ^[a-z][a-z0-9_]{0,49}$: " + code);
-        }
-        if (name == null || name.isBlank()) {
-            throw new ApiException("название shared_type обязательно");
-        }
+        validateSharedType(code, name);
         if (repo.sharedTypeExists(code)) {
             throw ApiException.conflict("shared_type уже существует: " + code);
         }
@@ -289,6 +307,34 @@ public class MetamodelService {
             repo.insertSharedType(code, name, normalized);
         } catch (DataIntegrityViolationException e) {
             throw ApiException.conflict("shared_type уже существует: " + code);
+        }
+    }
+
+    @Transactional
+    public void updateSharedType(String code, String name, String fieldsJson) {
+        validateSharedType(code, name);
+        repo.findSharedType(code).orElseThrow(() -> ApiException.notFound("shared_type " + code));
+        String normalized = normalizeSharedTypeFields(code, fieldsJson);
+        repo.updateSharedType(code, name, normalized);
+    }
+
+    @Transactional
+    public void deleteSharedType(String code) {
+        repo.findSharedType(code).orElseThrow(() -> ApiException.notFound("shared_type " + code));
+        int usages = repo.countAttributeUsagesBySharedType(code);
+        if (usages > 0) {
+            throw ApiException.conflict("нельзя удалить structured type " + code
+                    + ": используется атрибутами (" + usages + ")");
+        }
+        repo.deleteSharedType(code);
+    }
+
+    private void validateSharedType(String code, String name) {
+        if (!ENTITY_CODE.matcher(code).matches()) {
+            throw new ApiException("code shared_type должен быть ^[a-z][a-z0-9_]{0,49}$: " + code);
+        }
+        if (name == null || name.isBlank()) {
+            throw new ApiException("название shared_type обязательно");
         }
     }
 
