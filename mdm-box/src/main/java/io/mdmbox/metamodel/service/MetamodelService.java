@@ -344,6 +344,15 @@ public class MetamodelService {
             item.put("data_type", dataType);
             com.fasterxml.jackson.databind.JsonNode requiredNode = field.get("required");
             item.put("required", requiredNode != null && requiredNode.asBoolean(false));
+            com.fasterxml.jackson.databind.JsonNode multipleNode = field.get("multiple");
+            boolean multiple = false;
+            if (multipleNode != null && !multipleNode.isNull()) {
+                if (!multipleNode.isBoolean()) {
+                    throw new ApiException("поле " + code + ": multiple должен быть boolean");
+                }
+                multiple = multipleNode.asBoolean();
+            }
+            item.put("multiple", multiple);
             if ("enum".equals(dataType)) {
                 item.put("enum_type", enumType);
             }
