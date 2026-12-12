@@ -31,7 +31,7 @@ class FlywayMigrationTest {
                     .load();
             var result = flyway.migrate();
             assertTrue(result.success);
-            assertEquals(4, result.migrationsExecuted);
+            assertEquals(6, result.migrationsExecuted);
 
             Set<String> tables = new HashSet<>();
             try (Connection c = ds.getConnection();
@@ -42,8 +42,8 @@ class FlywayMigrationTest {
                 }
             }
             assertTrue(tables.containsAll(Set.of(
-                    "entity", "entity_version", "attribute", "shared_type",
-                    "record", "record_version", "record_version_archive",
+                    "entity", "entity_version", "attribute", "shared_type", "enum_type",
+                    "data_type", "record", "record_version", "record_version_archive",
                     "create_request_log", "outbox_event", "generated_object")),
                     "не хватает таблиц: " + tables);
 

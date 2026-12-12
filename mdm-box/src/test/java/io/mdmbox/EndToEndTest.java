@@ -185,6 +185,10 @@ class EndToEndTest {
         jdbc.update("""
                 INSERT INTO shared_type (code, name, fields) VALUES ('draft_address', 'Адрес', ?::jsonb)
                 """, "[{\"code\":\"city\",\"name\":\"Город\",\"data_type\":\"string\"}]");
+        jdbc.update("""
+                INSERT INTO data_type (code, name, kind, status, fields)
+                SELECT code, name, 'structured', 'active', fields FROM shared_type WHERE code = 'draft_address'
+                """);
         metamodelService.createEntity("draft_schema", "Схема для копирования", "flat", "DS");
         metamodelService.addAttribute("draft_schema", new AttributeSpec(
                 "code", "Код", "string", true, true, true, false, false,
@@ -393,6 +397,10 @@ class EndToEndTest {
                    "validation":{"regex":"^[\\\\d+]+$"}}
                 ]
                 """);
+        jdbc.update("""
+                INSERT INTO data_type (code, name, kind, status, fields)
+                SELECT code, name, 'structured', 'active', fields FROM shared_type WHERE code = 'phone_test'
+                """);
         metamodelService.createEntity("validated_contact", "Проверяемый контакт", "flat", "VC");
         metamodelService.addAttribute("validated_contact", new AttributeSpec(
                 "phones", "Телефоны", "composed", true, false, false, false, true,
@@ -441,6 +449,54 @@ class EndToEndTest {
                 Map.of("phones", Map.of("kind", "work", "number", "123"))));
         assertEquals("REJECTED", notArray.result());
         assertTrue(notArray.errors().contains("атрибут phones: значение должно быть JSON-массивом"));
+    }
+
+    @Test
+    void archivedTypesCannotBeUsedAndRegistryTracksTypeCodes() {
+        metamodelService.createEnumType("status_test", "Статус", List.of("active", "closed"));
+        metamodelService.createSharedType("address_test", "Адрес",
+                "[{\"code\":\"city\",\"name\":\"Город\",\"data_type\":\"string\"}]");
+        metamodelService.createEntity("typed_entity", "Типизированная сущность", "flat", "TE");
+        metamodelService.addAttribute("typed_entity", new AttributeSpec(
+                "status", "Статус", "enum", false, false, false, false, false,
+                null, null, "status_test", null, null));
+        metamodelService.addAttribute("typed_entity", new AttributeSpec(
+                "address", "Адрес", "composed", false, false, false, false, false,
+                null, null, null, "address_test", null));
+
+        // Реестр знает типы, атрибуты ссылаются на них через type_code.
+        assertEquals("enum", jdbc.queryForObject(
+                "SELECT kind FROM data_type WHERE code = 'status_test'", String.class));
+        assertEquals("structured", jdbc.queryForObject(
+                "SELECT kind FROM data_type WHERE code = 'address_test'", String.class));
+        assertEquals("status_test", jdbc.queryForObject(
+                "SELECT type_code FROM attribute WHERE code = 'status'", String.class));
+        assertEquals("address_test", jdbc.queryForObject(
+                "SELECT type_code FROM attribute WHERE code = 'address'", String.class));
+
+        metamodelService.archiveEnumType("status_test");
+        metamodelService.archiveSharedType("address_test");
+        assertEquals("archived", jdbc.queryForObject(
+                "SELECT status FROM data_type WHERE code = 'status_test'", String.class));
+        assertEquals("archived", jdbc.queryForObject(
+                "SELECT status FROM data_type WHERE code = 'address_test'", String.class));
+
+        // Архивные типы нельзя использовать в новых атрибутах.
+        assertThrows(ApiException.class, () -> metamodelService.addAttribute("typed_entity", new AttributeSpec(
+                "status_archived", "Статус", "enum", false, false, false, false, false,
+                null, null, "status_test", null, null)));
+        assertThrows(ApiException.class, () -> metamodelService.addAttribute("typed_entity", new AttributeSpec(
+                "address_archived", "Адрес", "composed", false, false, false, false, false,
+                null, null, null, "address_test", null)));
+
+        // После восстановления типы снова доступны.
+        metamodelService.unarchiveEnumType("status_test");
+        metamodelService.unarchiveSharedType("address_test");
+        assertEquals("active", jdbc.queryForObject(
+                "SELECT status FROM data_type WHERE code = 'status_test'", String.class));
+        metamodelService.addAttribute("typed_entity", new AttributeSpec(
+                "status_active", "Статус", "enum", false, false, false, false, false,
+                null, null, "status_test", null, null));
     }
 
     @Test
