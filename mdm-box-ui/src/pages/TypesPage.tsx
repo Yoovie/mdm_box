@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Pencil, Plus, Trash2 } from 'lucide-react'
+import { Archive, ArchiveRestore, Pencil, Plus, Trash2 } from 'lucide-react'
 import { api, type EnumType, type SharedType } from '@/lib/api'
 import { PageHeader } from '@/components/Layout'
 import { Badge } from '@/components/ui/badge'
@@ -29,7 +29,10 @@ function parseFields(value: string) {
       if (!field || typeof field !== 'object' || Array.isArray(field)) return `поле ${index + 1}`
       const item = field as Record<string, unknown>
       const code = typeof item.code === 'string' && item.code ? item.code : `поле ${index + 1}`
-      const dataType = typeof item.data_type === 'string' && item.data_type ? item.data_type : 'тип не указан'
+      const rawType = typeof item.data_type === 'string' && item.data_type ? item.data_type : 'тип не указан'
+      const enumType = typeof item.enum_type === 'string' ? item.enum_type : ''
+      const composedType = typeof item.composed_type === 'string' ? item.composed_type : ''
+      const dataType = rawType === 'enum' && enumType ? `enum:${enumType}` : rawType === 'composed' && composedType ? `strc:${composedType}` : rawType
       const multiple = item.multiple === true
       return `${code}: ${dataType}${multiple ? '[]' : ''}`
     })
@@ -72,6 +75,11 @@ export function TypesPage() {
     onSuccess: (_, code) => { setNotice(`Тип ${code} удалён`); setError(''); void queryClient.invalidateQueries({ queryKey: ['shared-types'] }) },
     onError: (e: unknown) => { setError(errorText(e)); setNotice('') },
   })
+  const archiveType = useMutation({
+    mutationFn: async ({ code, archived }: { code: string; archived: boolean }) => { if (archived) await api.unarchiveSharedType(code); else await api.archiveSharedType(code); return { code, archived } },
+    onSuccess: (_, v) => { setNotice(`Тип ${v.code} ${v.archived ? 'восстановлен' : 'заархивирован'}`); setError(''); void queryClient.invalidateQueries({ queryKey: ['shared-types'] }) },
+    onError: (e: unknown) => { setError(errorText(e)); setNotice('') },
+  })
   const createEnum = useMutation({
     mutationFn: () => api.createEnumType({ code: enumForm.code, name: enumForm.name, options: enumForm.options.split(/[\n,]+/).map(v => v.trim()).filter(Boolean) }),
     onSuccess: () => { setNotice(`Перечисление ${enumForm.code} создано`); setError(''); setShowEnumCreate(false); setEditingEnum(null); setEnumForm({ code: '', name: '', options: '' }); void queryClient.invalidateQueries({ queryKey: ['enum-types'] }) },
@@ -85,6 +93,11 @@ export function TypesPage() {
   const deleteEnum = useMutation({
     mutationFn: (code: string) => api.deleteEnumType(code),
     onSuccess: (_, code) => { setNotice(`Перечисление ${code} удалено`); setError(''); void queryClient.invalidateQueries({ queryKey: ['enum-types'] }) },
+    onError: (e: unknown) => { setError(errorText(e)); setNotice('') },
+  })
+  const archiveEnum = useMutation({
+    mutationFn: async ({ code, archived }: { code: string; archived: boolean }) => { if (archived) await api.unarchiveEnumType(code); else await api.archiveEnumType(code); return { code, archived } },
+    onSuccess: (_, v) => { setNotice(`Перечисление ${v.code} ${v.archived ? 'восстановлено' : 'заархивировано'}`); setError(''); void queryClient.invalidateQueries({ queryKey: ['enum-types'] }) },
     onError: (e: unknown) => { setError(errorText(e)); setNotice('') },
   })
 
@@ -170,16 +183,17 @@ export function TypesPage() {
 
           {enums.isLoading ? <div className="p-4"><Loading label="Загрузка перечислений…" /></div> : enums.error ? <div className="p-4"><ErrorAlert>{errorText(enums.error)}</ErrorAlert></div> : !enums.data?.length ? <Empty>Перечисления не найдены</Empty> :
             <Table className="table-fixed">
-              <TableHeader><TableRow><TableHead className={colCode}>Код</TableHead><TableHead className={colDesc}>Описание</TableHead><TableHead>Варианты</TableHead><TableHead className="w-[120px] text-right">Действия</TableHead></TableRow></TableHeader>
-              <TableBody>{enums.data.map((type: EnumType) => <TableRow key={type.code}>
-                <TableCell className="mono text-sm font-medium">{type.code}</TableCell>
+              <TableHeader><TableRow><TableHead className={colCode}>Код</TableHead><TableHead className={colDesc}>Описание</TableHead><TableHead>Варианты</TableHead><TableHead className="w-[150px] text-right">Действия</TableHead></TableRow></TableHeader>
+              <TableBody>{enums.data.map((type: EnumType) => { const archived = type.status === 'archived'; return <TableRow key={type.code} className={archived ? 'opacity-60' : ''}>
+                <TableCell className="mono text-sm font-medium"><div className="flex items-center gap-2">{type.code}{archived && <Badge variant="secondary">архив</Badge>}</div></TableCell>
                 <TableCell className="text-muted-foreground">{type.name}</TableCell>
                 <TableCell><div className="flex flex-wrap gap-1.5">{type.options.map((option, index) => <span key={`${index}-${option}`} className="rounded-md border bg-slate-50 px-2 py-0.5 text-xs text-slate-700">{option}</span>)}</div></TableCell>
                 <TableCell className="text-right"><div className="flex justify-end gap-1">
                   <Button size="sm" variant="ghost" className="h-8 w-8 p-0" title="Редактировать" onClick={() => startEditEnum(type)}><Pencil className="h-4 w-4" /></Button>
+                  <Button size="sm" variant="ghost" className="h-8 w-8 p-0" title={archived ? 'Восстановить' : 'Архивировать'} disabled={archiveEnum.isPending} onClick={() => archiveEnum.mutate({ code: type.code, archived })}>{archived ? <ArchiveRestore className="h-4 w-4" /> : <Archive className="h-4 w-4" />}</Button>
                   <Button size="sm" variant="ghost" className="h-8 w-8 p-0 text-red-600 hover:text-red-700" title="Удалить" disabled={deleteEnum.isPending} onClick={() => { if (confirm(`Удалить перечисление ${type.code}?`)) deleteEnum.mutate(type.code) }}><Trash2 className="h-4 w-4" /></Button>
                 </div></TableCell>
-              </TableRow>)}</TableBody>
+              </TableRow> })}</TableBody>
             </Table>}
         </PanelContent>
       </Panel>
@@ -200,24 +214,26 @@ export function TypesPage() {
             <div className="space-y-1.5">
               <Label htmlFor="type-fields">Поля (JSON)</Label>
               <Textarea id="type-fields" className="min-h-[140px] font-mono text-xs leading-5" value={form.fields} onChange={e => setForm({ ...form, fields: e.target.value })} />
-              <p className="text-xs text-muted-foreground">Массив объектов: <span className="mono">code</span>, <span className="mono">name</span>, <span className="mono">data_type</span>, <span className="mono">required</span>, <span className="mono">multiple</span>. Для перечисления: <span className="mono">data_type: "enum"</span> и <span className="mono">enum_type: "код_перечисления"</span> (или просто <span className="mono">data_type: "код_перечисления"</span>).</p>
+              <p className="text-xs text-muted-foreground">Массив объектов: <span className="mono">code</span>, <span className="mono">name</span>, <span className="mono">data_type</span>, <span className="mono">required</span>, <span className="mono">multiple</span>. Для перечисления: <span className="mono">data_type: "enum"</span> и <span className="mono">enum_type: "код_перечисления"</span> (или просто <span className="mono">data_type: "код_перечисления"</span>). Для вложенного структурированного типа: <span className="mono">data_type: "composed"</span> и <span className="mono">composed_type: "код_типа"</span> (или просто <span className="mono">data_type: "код_типа"</span>).</p>
             </div>
             <div className="flex gap-2"><Button type="button" variant="outline" onClick={cancelTypeForm}>Отмена</Button><Button type="submit" disabled={createType.isPending || updateType.isPending}>{(createType.isPending || updateType.isPending) ? 'Сохранение…' : 'Сохранить'}</Button></div>
           </form>}
 
           {types.isLoading ? <div className="p-4"><Loading label="Загрузка типов данных…" /></div> : types.error ? <div className="p-4"><ErrorAlert>{errorText(types.error)}</ErrorAlert></div> : !types.data?.length ? <Empty>Структурированные типы не найдены</Empty> :
             <Table className="table-fixed">
-              <TableHeader><TableRow><TableHead className={colCode}>Код</TableHead><TableHead className={colDesc}>Описание</TableHead><TableHead>Состав</TableHead><TableHead className="w-[120px] text-right">Действия</TableHead></TableRow></TableHeader>
+              <TableHeader><TableRow><TableHead className={colCode}>Код</TableHead><TableHead className={colDesc}>Описание</TableHead><TableHead>Состав</TableHead><TableHead className="w-[150px] text-right">Действия</TableHead></TableRow></TableHeader>
               <TableBody>{types.data.map((type: SharedType) => {
                 const parsed = parseFields(type.fields)
-                return <TableRow key={type.code}>
-                  <TableCell className="mono text-sm font-medium">{type.code}</TableCell>
+                const archived = type.status === 'archived'
+                return <TableRow key={type.code} className={archived ? 'opacity-60' : ''}>
+                  <TableCell className="mono text-sm font-medium"><div className="flex items-center gap-2">{type.code}{archived && <Badge variant="secondary">архив</Badge>}</div></TableCell>
                   <TableCell className="text-muted-foreground">{type.name}</TableCell>
                   <TableCell>
                     {parsed.error ? <span className="text-xs text-red-700">{parsed.error}</span> : parsed.fields.length ? <div className="flex flex-wrap gap-1.5">{parsed.fields.map((field, index) => <span key={`${index}-${field}`} className="mono rounded-md border bg-slate-50 px-2 py-0.5 text-xs text-slate-700">{field}</span>)}</div> : <span className="text-xs text-muted-foreground">Поля не описаны</span>}
                   </TableCell>
                   <TableCell className="text-right"><div className="flex justify-end gap-1">
                     <Button size="sm" variant="ghost" className="h-8 w-8 p-0" title="Редактировать" onClick={() => startEditType(type)}><Pencil className="h-4 w-4" /></Button>
+                    <Button size="sm" variant="ghost" className="h-8 w-8 p-0" title={archived ? 'Восстановить' : 'Архивировать'} disabled={archiveType.isPending} onClick={() => archiveType.mutate({ code: type.code, archived })}>{archived ? <ArchiveRestore className="h-4 w-4" /> : <Archive className="h-4 w-4" />}</Button>
                     <Button size="sm" variant="ghost" className="h-8 w-8 p-0 text-red-600 hover:text-red-700" title="Удалить" disabled={deleteType.isPending} onClick={() => { if (confirm(`Удалить тип ${type.code}?`)) deleteType.mutate(type.code) }}><Trash2 className="h-4 w-4" /></Button>
                   </div></TableCell>
                 </TableRow>

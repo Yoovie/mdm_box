@@ -60,14 +60,13 @@ function AttributesTable({ attributes, onEdit, onDelete, deletePending = false }
   const editable = Boolean(onEdit && onDelete)
   return <Table><TableHeader><TableRow>
     <TableHead>Код</TableHead><TableHead>Тип</TableHead><TableHead>Обязательность</TableHead>
-    <TableHead>Множественность</TableHead><TableHead>Ключ Сопоставления</TableHead><TableHead>Проверки</TableHead>
+    <TableHead>Множественность</TableHead><TableHead>Проверки</TableHead>
     {editable && <TableHead>Действия</TableHead>}
   </TableRow></TableHeader><TableBody>{attributes.map(attribute => <TableRow key={attribute.code}>
     <TableCell><div className="mono font-semibold">{attribute.code}</div><div className="text-xs text-muted-foreground">{attribute.name}</div></TableCell>
     <TableCell><Badge variant="outline" className="mono text-[11px]">{typeLabel(attribute)}</Badge></TableCell>
     <TableCell><BoolMark value={attribute.required} /></TableCell>
     <TableCell><BoolMark value={attribute.multiple} /></TableCell>
-    <TableCell><BoolMark value={attribute.match_key} /></TableCell>
     <TableCell><BoolMark value={hasChecks(attribute)} /></TableCell>
     {editable && <TableCell><div className="flex gap-2"><Button size="sm" variant="outline" onClick={() => onEdit?.(attribute)}>Изменить</Button><Button size="sm" variant="outline" disabled={deletePending} onClick={() => onDelete?.(attribute.code)}>Удалить</Button></div></TableCell>}
   </TableRow>)}</TableBody></Table>
@@ -96,7 +95,7 @@ function VersionDiff({ left, right }: { left: EntityVersionHistory; right: Entit
       const changes: string[] = []
       if (before.name !== after.name) changes.push(`название: «${before.name}» → «${after.name}»`)
       if (typeLabel(before) !== typeLabel(after)) changes.push(`тип: ${typeLabel(before)} → ${typeLabel(after)}`)
-      for (const [label, b, a] of [['обязательность', before.required, after.required], ['множественность', before.multiple, after.multiple], ['ключ сопоставления', before.match_key, after.match_key], ['unique', before.unique_per_entity, after.unique_per_entity]] as const) {
+      for (const [label, b, a] of [['обязательность', before.required, after.required], ['множественность', before.multiple, after.multiple], ['unique', before.unique_per_entity, after.unique_per_entity]] as const) {
         if (b !== a) changes.push(`${label}: ${b ? 'да' : 'нет'} → ${a ? 'да' : 'нет'}`)
       }
       if ((before.ref_targets || '') !== (after.ref_targets || '')) changes.push(`ref_targets изменены`)
@@ -359,13 +358,13 @@ export function MetamodelPage() {
                     <div><Label htmlFor="attribute-type">Тип</Label><Select id="attribute-type" value={attributeForm.dataType} onChange={e => setAttributeForm({ ...attributeForm, dataType: e.target.value })}>{dataTypes.map(type => <option key={type}>{type}</option>)}</Select></div></div>
                   {attributeForm.dataType === 'enum' && <div>
                     <Label>Тип перечисления</Label>
-                    <Select value={attributeForm.enumType} onChange={e => setAttributeForm({ ...attributeForm, enumType: e.target.value })}><option value="">Выберите enum-тип</option>{enumTypes.data?.map(type => <option key={type.code} value={type.code}>{type.code} — {type.name}</option>)}</Select>
-                    {!enumTypes.data?.length && <p className="mt-1 text-xs text-muted-foreground">Пока нет enum-типов. Создайте их на странице «Типы данных».</p>}
+                    <Select value={attributeForm.enumType} onChange={e => setAttributeForm({ ...attributeForm, enumType: e.target.value })}><option value="">Выберите enum-тип</option>{(enumTypes.data ?? []).filter(type => type.status !== 'archived' || type.code === attributeForm.enumType).map(type => <option key={type.code} value={type.code}>{type.code} — {type.name}{type.status === 'archived' ? ' (архив)' : ''}</option>)}</Select>
+                    {!enumTypes.data?.filter(type => type.status !== 'archived').length && <p className="mt-1 text-xs text-muted-foreground">Пока нет активных enum-типов. Создайте их на странице «Типы данных».</p>}
                     {attributeForm.enumType && <p className="mt-1 text-xs text-muted-foreground">Варианты: {enumTypes.data?.find(type => type.code === attributeForm.enumType)?.options.join(', ') || '—'}</p>}
                   </div>}
                   {attributeForm.dataType === 'ref' && <div><Label htmlFor="attribute-ref-targets">Целевые сущности</Label><Select id="attribute-ref-targets" multiple size={4} value={attributeForm.refTargets} onChange={e => setAttributeForm({ ...attributeForm, refTargets: Array.from(e.target.selectedOptions, option => option.value) })}>{entities.data?.map(entity => <option key={entity.code} value={entity.code}>{entity.code}</option>)}</Select><p className="mt-1 text-xs text-muted-foreground">Для нескольких целей удерживайте Ctrl или Cmd. Доступны только существующие сущности.</p></div>}
-                  {attributeForm.dataType === 'composed' && <div><Label htmlFor="attribute-composed-type">Составной тип</Label>{sharedTypes.isLoading ? <Loading label="Загрузка составных типов…" /> : sharedTypes.error ? <ErrorAlert>{errorText(sharedTypes.error)}</ErrorAlert> : <><Select id="attribute-composed-type" value={attributeForm.composedType} disabled={!sharedTypes.data?.length} onChange={e => setAttributeForm({ ...attributeForm, composedType: e.target.value })}><option value="">Выберите структурированный тип</option>{sharedTypes.data?.map(type => <option key={type.code} value={type.code}>{type.code} — {type.name}</option>)}</Select>{!sharedTypes.data?.length && <p className="mt-1 text-xs text-muted-foreground">Нет структурированных типов. Создайте их на странице «Типы данных».</p>}</>}</div>}
-                  <div className="flex items-center justify-between"><div className="flex flex-wrap gap-5">{([['required', 'Обязательность'], ['multiple', 'Множественность'], ['matchKey', 'Ключ сопоставления']] as const).map(([field, label]) => <label key={field} className="flex items-center gap-2 text-sm"><input type="checkbox" className="h-4 w-4 accent-slate-700" checked={attributeForm[field]} onChange={e => setAttributeForm({ ...attributeForm, [field]: e.target.checked })} />{label}</label>)}</div>
+                  {attributeForm.dataType === 'composed' && <div><Label htmlFor="attribute-composed-type">Составной тип</Label>{sharedTypes.isLoading ? <Loading label="Загрузка составных типов…" /> : sharedTypes.error ? <ErrorAlert>{errorText(sharedTypes.error)}</ErrorAlert> : <><Select id="attribute-composed-type" value={attributeForm.composedType} disabled={!sharedTypes.data?.length} onChange={e => setAttributeForm({ ...attributeForm, composedType: e.target.value })}><option value="">Выберите структурированный тип</option>{(sharedTypes.data ?? []).filter(type => type.status !== 'archived' || type.code === attributeForm.composedType).map(type => <option key={type.code} value={type.code}>{type.code} — {type.name}{type.status === 'archived' ? ' (архив)' : ''}</option>)}</Select>{!sharedTypes.data?.filter(type => type.status !== 'archived').length && <p className="mt-1 text-xs text-muted-foreground">Нет активных структурированных типов. Создайте их на странице «Типы данных».</p>}</>}</div>}
+                  <div className="flex items-center justify-between"><div className="flex flex-wrap gap-5">{([['required', 'Обязательность'], ['multiple', 'Множественность']] as const).map(([field, label]) => <label key={field} className="flex items-center gap-2 text-sm"><input type="checkbox" className="h-4 w-4 accent-slate-700" checked={attributeForm[field]} onChange={e => setAttributeForm({ ...attributeForm, [field]: e.target.checked })} />{label}</label>)}</div>
                     <div className="flex gap-2"><Button type="button" variant="outline" onClick={resetAttributeForm}>Отмена</Button><Button type="submit">{editing ? 'Применить изменение' : 'Добавить в черновую версию'}</Button></div></div>
                 </form></div>
               </PanelContent></Panel>}

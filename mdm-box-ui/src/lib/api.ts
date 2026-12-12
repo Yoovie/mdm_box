@@ -57,11 +57,13 @@ export interface SharedType {
   code: string
   name: string
   fields: string
+  status?: string
 }
 export interface EnumType {
   code: string
   name: string
   options: string[]
+  status?: string
 }
 export interface ContentPackReport {
   pack: string
@@ -187,6 +189,10 @@ export const api = {
     request<{ code: string }>(`/api/metamodel/shared-types/${encodeURIComponent(code)}`, json('PUT', body)),
   deleteSharedType: (code: string) =>
     request<{ deleted: string }>(`/api/metamodel/shared-types/${encodeURIComponent(code)}`, { method: 'DELETE' }),
+  archiveSharedType: (code: string) =>
+    request<{ archived: string }>(`/api/metamodel/shared-types/${encodeURIComponent(code)}/archive`, json('POST', {})),
+  unarchiveSharedType: (code: string) =>
+    request<{ unarchived: string }>(`/api/metamodel/shared-types/${encodeURIComponent(code)}/unarchive`, json('POST', {})),
   enumTypes: () => request<EnumType[]>('/api/metamodel/enum-types'),
   createEnumType: (body: { code: string; name: string; options: string[] }) =>
     request<{ code: string }>('/api/metamodel/enum-types', json('POST', body)),
@@ -194,6 +200,10 @@ export const api = {
     request<{ code: string }>(`/api/metamodel/enum-types/${encodeURIComponent(code)}`, json('PUT', body)),
   deleteEnumType: (code: string) =>
     request<{ deleted: string }>(`/api/metamodel/enum-types/${encodeURIComponent(code)}`, { method: 'DELETE' }),
+  archiveEnumType: (code: string) =>
+    request<{ archived: string }>(`/api/metamodel/enum-types/${encodeURIComponent(code)}/archive`, json('POST', {})),
+  unarchiveEnumType: (code: string) =>
+    request<{ unarchived: string }>(`/api/metamodel/enum-types/${encodeURIComponent(code)}/unarchive`, json('POST', {})),
   importContentPack: (file: File) => {
     const form = new FormData()
     form.append('file', file)

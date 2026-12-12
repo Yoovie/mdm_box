@@ -21,9 +21,9 @@ public class MetamodelRepository {
     public record VersionRow(long id, long entityId, int version, String status,
                              OffsetDateTime publishedAt) {}
 
-    public record SharedTypeRow(String code, String name, String fields) {}
+    public record SharedTypeRow(String code, String name, String fields, String status) {}
 
-    public record EnumTypeRow(String code, String name, String options) {}
+    public record EnumTypeRow(String code, String name, String options, String status) {}
 
     public record AttributeRow(long id, String code, String name, String dataType,
                                boolean required, boolean matchKey, boolean uniquePerEntity,
@@ -40,10 +40,10 @@ public class MetamodelRepository {
             rs.getObject("published_at", OffsetDateTime.class));
 
     private static final RowMapper<SharedTypeRow> SHARED_TYPE_MAPPER = (rs, n) -> new SharedTypeRow(
-            rs.getString("code"), rs.getString("name"), rs.getString("fields"));
+            rs.getString("code"), rs.getString("name"), rs.getString("fields"), rs.getString("status"));
 
     private static final RowMapper<EnumTypeRow> ENUM_TYPE_MAPPER = (rs, n) -> new EnumTypeRow(
-            rs.getString("code"), rs.getString("name"), rs.getString("options"));
+            rs.getString("code"), rs.getString("name"), rs.getString("options"), rs.getString("status"));
 
     private static final RowMapper<AttributeRow> ATTRIBUTE_MAPPER = (rs, n) -> new AttributeRow(
             rs.getLong("id"), rs.getString("code"), rs.getString("name"),
@@ -89,6 +89,11 @@ public class MetamodelRepository {
     public void insertSharedType(String code, String name, String fields) {
         jdbc.update("INSERT INTO shared_type (code, name, fields) VALUES (?, ?, ?::jsonb)",
                 code, name, fields);
+        jdbc.update("""
+                INSERT INTO data_type (code, name, kind, status, fields)
+                VALUES (?, ?, 'structured', 'active', ?::jsonb)
+                ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name, kind = 'structured', status = 'active', fields = EXCLUDED.fields, options = NULL
+                """, code, name, fields);
     }
 
     public boolean sharedTypeExists(String code) {
@@ -98,30 +103,75 @@ public class MetamodelRepository {
 
     public Optional<SharedTypeRow> findSharedType(String code) {
         List<SharedTypeRow> rows = jdbc.query(
-                "SELECT * FROM shared_type WHERE code = ?", SHARED_TYPE_MAPPER, code);
+                """
+                SELECT st.code, st.name, st.fields, COALESCE(dt.status, 'active') AS status
+                FROM shared_type st
+                LEFT JOIN data_type dt ON dt.code = st.code
+                WHERE st.code = ?
+                """, SHARED_TYPE_MAPPER, code);
         return rows.stream().findFirst();
     }
 
     public void updateSharedType(String code, String name, String fields) {
         jdbc.update("UPDATE shared_type SET name = ?, fields = ?::jsonb WHERE code = ?", name, fields, code);
+        jdbc.update("""
+                INSERT INTO data_type (code, name, kind, status, fields)
+                VALUES (?, ?, 'structured', 'active', ?::jsonb)
+                ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name, kind = 'structured', fields = EXCLUDED.fields, options = NULL
+                """, code, name, fields);
+    }
+
+    public int archiveSharedType(String code) {
+        int updated = jdbc.update("UPDATE data_type SET status = 'archived' WHERE code = ? AND kind = 'structured'", code);
+        if (updated == 0) {
+            jdbc.update("""
+                    INSERT INTO data_type (code, name, kind, status, fields)
+                    SELECT code, name, 'structured', 'archived', fields FROM shared_type WHERE code = ?
+                    ON CONFLICT (code) DO UPDATE SET status = 'archived'
+                    """, code);
+        }
+        return updated == 0 ? 1 : updated;
+    }
+
+    public int unarchiveSharedType(String code) {
+        return jdbc.update("UPDATE data_type SET status = 'active' WHERE code = ? AND kind = 'structured'", code);
     }
 
     public int deleteSharedType(String code) {
-        return jdbc.update("DELETE FROM shared_type WHERE code = ?", code);
+        int deleted = jdbc.update("DELETE FROM shared_type WHERE code = ?", code);
+        jdbc.update("DELETE FROM data_type WHERE code = ? AND kind = 'structured'", code);
+        return deleted;
     }
 
     public int countAttributeUsagesBySharedType(String code) {
         Integer count = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM attribute WHERE composed_type = ?", Integer.class, code);
+                "SELECT COUNT(*) FROM attribute WHERE composed_type = ? OR type_code = ?", Integer.class, code, code);
+        return count == null ? 0 : count;
+    }
+
+    public int countSharedTypeFieldUsagesBySharedType(String code) {
+        Integer count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM shared_type WHERE code <> ? AND EXISTS (SELECT 1 FROM jsonb_array_elements(fields) f WHERE f->>'composed_type' = ? OR f->>'data_type' = ?)",
+                Integer.class, code, code, code);
         return count == null ? 0 : count;
     }
 
     public List<SharedTypeRow> listSharedTypes() {
-        return jdbc.query("SELECT * FROM shared_type ORDER BY code", SHARED_TYPE_MAPPER);
+        return jdbc.query("""
+                SELECT st.code, st.name, st.fields, COALESCE(dt.status, 'active') AS status
+                FROM shared_type st
+                LEFT JOIN data_type dt ON dt.code = st.code
+                ORDER BY st.code
+                """, SHARED_TYPE_MAPPER);
     }
 
     public void insertEnumType(String code, String name, String options) {
         jdbc.update("INSERT INTO enum_type (code, name, options) VALUES (?, ?, ?::jsonb)", code, name, options);
+        jdbc.update("""
+                INSERT INTO data_type (code, name, kind, status, options)
+                VALUES (?, ?, 'enum', 'active', ?::jsonb)
+                ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name, kind = 'enum', status = 'active', options = EXCLUDED.options, fields = NULL
+                """, code, name, options);
     }
 
     public boolean enumTypeExists(String code) {
@@ -130,26 +180,59 @@ public class MetamodelRepository {
     }
 
     public Optional<EnumTypeRow> findEnumType(String code) {
-        List<EnumTypeRow> rows = jdbc.query("SELECT * FROM enum_type WHERE code = ?", ENUM_TYPE_MAPPER, code);
+        List<EnumTypeRow> rows = jdbc.query("""
+                SELECT e.code, e.name, e.options, COALESCE(dt.status, 'active') AS status
+                FROM enum_type e
+                LEFT JOIN data_type dt ON dt.code = e.code
+                WHERE e.code = ?
+                """, ENUM_TYPE_MAPPER, code);
         return rows.stream().findFirst();
     }
 
     public void updateEnumType(String code, String name, String options) {
         jdbc.update("UPDATE enum_type SET name = ?, options = ?::jsonb WHERE code = ?", name, options, code);
+        jdbc.update("""
+                INSERT INTO data_type (code, name, kind, status, options)
+                VALUES (?, ?, 'enum', 'active', ?::jsonb)
+                ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name, kind = 'enum', options = EXCLUDED.options, fields = NULL
+                """, code, name, options);
+    }
+
+    public int archiveEnumType(String code) {
+        int updated = jdbc.update("UPDATE data_type SET status = 'archived' WHERE code = ? AND kind = 'enum'", code);
+        if (updated == 0) {
+            jdbc.update("""
+                    INSERT INTO data_type (code, name, kind, status, options)
+                    SELECT code, name, 'enum', 'archived', options FROM enum_type WHERE code = ?
+                    ON CONFLICT (code) DO UPDATE SET status = 'archived'
+                    """, code);
+        }
+        return updated == 0 ? 1 : updated;
+    }
+
+    public int unarchiveEnumType(String code) {
+        return jdbc.update("UPDATE data_type SET status = 'active' WHERE code = ? AND kind = 'enum'", code);
     }
 
     public int deleteEnumType(String code) {
-        return jdbc.update("DELETE FROM enum_type WHERE code = ?", code);
+        int deleted = jdbc.update("DELETE FROM enum_type WHERE code = ?", code);
+        jdbc.update("DELETE FROM data_type WHERE code = ? AND kind = 'enum'", code);
+        return deleted;
     }
 
     public int countAttributeUsagesByEnumType(String code) {
         Integer count = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM attribute WHERE enum_type = ?", Integer.class, code);
+                "SELECT COUNT(*) FROM attribute WHERE enum_type = ? OR type_code = ?", Integer.class, code, code);
         return count == null ? 0 : count;
     }
 
     public List<EnumTypeRow> listEnumTypes() {
-        return jdbc.query("SELECT * FROM enum_type ORDER BY code", ENUM_TYPE_MAPPER);
+        return jdbc.query("""
+                SELECT e.code, e.name, e.options, COALESCE(dt.status, 'active') AS status
+                FROM enum_type e
+                LEFT JOIN data_type dt ON dt.code = e.code
+                ORDER BY e.code
+                """, ENUM_TYPE_MAPPER);
     }
 
     public int countSharedTypeFieldUsagesByEnumType(String code) {
@@ -200,17 +283,18 @@ public class MetamodelRepository {
                                 boolean required, boolean matchKey, boolean uniquePerEntity,
                                 boolean personalData, boolean multiple, String refTargets,
                                 String enumOptions, String enumType, String composedType, String validation) {
+        String typeCode = "enum".equals(dataType) ? enumType : "composed".equals(dataType) ? composedType : dataType;
         Long id = jdbc.queryForObject(
                 """
                 INSERT INTO attribute (entity_version_id, code, name, data_type, required,
                                        match_key, unique_per_entity, personal_data, multiple,
-                                       ref_targets, enum_options, enum_type, composed_type, validation)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?, ?, ?::jsonb)
+                                       ref_targets, enum_options, enum_type, composed_type, validation, type_code)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?, ?, ?::jsonb, ?)
                 RETURNING id
                 """,
                 Long.class, entityVersionId, code, name, dataType, required,
                 matchKey, uniquePerEntity, personalData, multiple, refTargets, enumOptions,
-                enumType, composedType, validation);
+                enumType, composedType, validation, typeCode);
         return id;
     }
 
@@ -218,16 +302,17 @@ public class MetamodelRepository {
                                boolean required, boolean matchKey, boolean uniquePerEntity,
                                boolean personalData, boolean multiple, String refTargets,
                                String enumOptions, String enumType, String composedType, String validation) {
+        String typeCode = "enum".equals(dataType) ? enumType : "composed".equals(dataType) ? composedType : dataType;
         return jdbc.update(
                 """
                 UPDATE attribute SET name = ?, data_type = ?, required = ?, match_key = ?,
                                      unique_per_entity = ?, personal_data = ?, multiple = ?,
                                      ref_targets = ?::jsonb, enum_options = ?::jsonb,
-                                     enum_type = ?, composed_type = ?, validation = ?::jsonb
+                                     enum_type = ?, composed_type = ?, validation = ?::jsonb, type_code = ?
                 WHERE entity_version_id = ? AND code = ?
                 """,
                 name, dataType, required, matchKey, uniquePerEntity, personalData, multiple,
-                refTargets, enumOptions, enumType, composedType, validation, entityVersionId, code);
+                refTargets, enumOptions, enumType, composedType, validation, typeCode, entityVersionId, code);
     }
 
     public int deleteAttribute(long entityVersionId, String code) {

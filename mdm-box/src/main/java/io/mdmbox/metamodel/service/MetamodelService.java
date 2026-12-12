@@ -233,11 +233,13 @@ public class MetamodelService {
     }
 
     @Transactional(readOnly = true)
-    public List<SharedTypeRow> sharedTypes() {
-        return repo.listSharedTypes();
+    public List<SharedTypeView> sharedTypes() {
+        return repo.listSharedTypes().stream().map(r -> new SharedTypeView(r.code(), r.name(), r.fields(), r.status())).toList();
     }
 
-    public record EnumTypeView(String code, String name, List<String> options) {}
+    public record EnumTypeView(String code, String name, List<String> options, String status) {}
+
+    public record SharedTypeView(String code, String name, String fields, String status) {}
 
     @Transactional(readOnly = true)
     public List<MetamodelRepository.EnumTypeRow> enumTypes() {
@@ -246,7 +248,7 @@ public class MetamodelService {
 
     @Transactional(readOnly = true)
     public List<EnumTypeView> enumTypesView() {
-        return repo.listEnumTypes().stream().map(r -> new EnumTypeView(r.code(), r.name(), jsonStrings(r.options(), "enum_type.options"))).toList();
+        return repo.listEnumTypes().stream().map(r -> new EnumTypeView(r.code(), r.name(), jsonStrings(r.options(), "enum_type.options"), r.status())).toList();
     }
 
     @Transactional
@@ -279,6 +281,18 @@ public class MetamodelService {
                     + ": используется атрибутами (" + attrUsages + ") и/или полями структурированных типов (" + fieldUsages + ")");
         }
         repo.deleteEnumType(code);
+    }
+
+    @Transactional
+    public void archiveEnumType(String code) {
+        repo.findEnumType(code).orElseThrow(() -> ApiException.notFound("enum_type " + code));
+        repo.archiveEnumType(code);
+    }
+
+    @Transactional
+    public void unarchiveEnumType(String code) {
+        repo.findEnumType(code).orElseThrow(() -> ApiException.notFound("enum_type " + code));
+        repo.unarchiveEnumType(code);
     }
 
     private void validateEnumType(String code, String name, List<String> options) {
@@ -322,11 +336,24 @@ public class MetamodelService {
     public void deleteSharedType(String code) {
         repo.findSharedType(code).orElseThrow(() -> ApiException.notFound("shared_type " + code));
         int usages = repo.countAttributeUsagesBySharedType(code);
-        if (usages > 0) {
+        int fieldUsages = repo.countSharedTypeFieldUsagesBySharedType(code);
+        if (usages > 0 || fieldUsages > 0) {
             throw ApiException.conflict("нельзя удалить structured type " + code
-                    + ": используется атрибутами (" + usages + ")");
+                    + ": используется атрибутами (" + usages + ") и/или полями структурированных типов (" + fieldUsages + ")");
         }
         repo.deleteSharedType(code);
+    }
+
+    @Transactional
+    public void archiveSharedType(String code) {
+        repo.findSharedType(code).orElseThrow(() -> ApiException.notFound("shared_type " + code));
+        repo.archiveSharedType(code);
+    }
+
+    @Transactional
+    public void unarchiveSharedType(String code) {
+        repo.findSharedType(code).orElseThrow(() -> ApiException.notFound("shared_type " + code));
+        repo.unarchiveSharedType(code);
     }
 
     private void validateSharedType(String code, String name) {
@@ -363,23 +390,50 @@ public class MetamodelService {
             if (name.isBlank()) {
                 throw new ApiException("название поля shared_type обязательно: " + code);
             }
-            // Удобство: можно передать data_type = <код enum-типа>.
+            // Удобство: можно передать data_type = <код enum-типа> или <код структурированного типа>.
             String enumType = textOrNull(field, "enum_type");
-            if (!DATA_TYPES.contains(dataType)) {
-                if (repo.enumTypeExists(dataType)) {
-                    enumType = dataType;
-                    dataType = "enum";
+            String composedType = textOrNull(field, "composed_type");
+            String normalizedDataType = dataType;
+            if (!DATA_TYPES.contains(normalizedDataType)) {
+                if (repo.enumTypeExists(normalizedDataType)) {
+                    enumType = normalizedDataType;
+                    normalizedDataType = "enum";
+                } else if (repo.sharedTypeExists(normalizedDataType)) {
+                    composedType = normalizedDataType;
+                    normalizedDataType = "composed";
                 } else {
-                    throw new ApiException("неизвестный data_type у поля " + code + ": " + dataType);
+                    throw new ApiException("неизвестный data_type у поля " + code + ": " + normalizedDataType
+                            + " (допустимы примитивы, enum, ref, composed или код существующего перечисления/структурированного типа)");
                 }
             }
+            dataType = normalizedDataType;
             if ("enum".equals(dataType)) {
                 if (enumType == null || enumType.isBlank()) {
                     throw new ApiException("для enum-поля " + code + " нужно указать enum_type");
                 }
-                if (!repo.enumTypeExists(enumType)) {
-                    throw new ApiException("поле " + code + " ссылается на несуществующий enum_type: " + enumType);
+                String enumTypeCode = enumType;
+                var et = repo.findEnumType(enumTypeCode)
+                        .orElseThrow(() -> new ApiException("поле " + code + " ссылается на несуществующий enum_type: " + enumTypeCode));
+                if ("archived".equals(et.status())) {
+                    throw new ApiException("поле " + code + " ссылается на enum_type в архиве: " + enumTypeCode);
                 }
+            }
+            if ("composed".equals(dataType)) {
+                if (composedType == null || composedType.isBlank()) {
+                    throw new ApiException("для composed-поля " + code + " нужно указать composed_type (код структурированного типа)");
+                }
+                if (composedType.equals(typeCode)) {
+                    throw new ApiException("поле " + code + " не может ссылаться на тот же структурированный тип: " + typeCode);
+                }
+                String composedTypeCode = composedType;
+                var st = repo.findSharedType(composedTypeCode)
+                        .orElseThrow(() -> new ApiException("поле " + code + " ссылается на несуществующий shared_type: " + composedTypeCode));
+                if ("archived".equals(st.status())) {
+                    throw new ApiException("поле " + code + " ссылается на структурированный тип в архиве: " + composedTypeCode);
+                }
+            }
+            if ("ref".equals(dataType)) {
+                throw new ApiException("поле " + code + ": ref в полях структурированного типа пока не поддерживается");
             }
             if (!codes.add(code)) {
                 throw new ApiException("дублирующийся код поля в shared_type " + typeCode + ": " + code);
@@ -401,6 +455,9 @@ public class MetamodelService {
             item.put("multiple", multiple);
             if ("enum".equals(dataType)) {
                 item.put("enum_type", enumType);
+            }
+            if ("composed".equals(dataType)) {
+                item.put("composed_type", composedType);
             }
             normalized.add(item);
         }
@@ -482,8 +539,10 @@ public class MetamodelService {
             boolean hasType = spec.enumType() != null && !spec.enumType().isBlank();
             boolean hasOptions = spec.enumOptions() != null && !spec.enumOptions().isBlank();
             if (hasType) {
-                if (!repo.enumTypeExists(spec.enumType())) {
-                    throw new ApiException("enum_type ссылается на несуществующий enum_type: " + spec.enumType());
+                var enumType = repo.findEnumType(spec.enumType())
+                        .orElseThrow(() -> new ApiException("enum_type ссылается на несуществующий enum_type: " + spec.enumType()));
+                if ("archived".equals(enumType.status())) {
+                    throw new ApiException("enum_type в архиве, использовать нельзя: " + spec.enumType());
                 }
             } else if (hasOptions) {
                 List<String> options = jsonStrings(spec.enumOptions(), "enum_options");
@@ -512,9 +571,10 @@ public class MetamodelService {
             if (spec.composedType() == null || spec.composedType().isBlank()) {
                 throw new ApiException("для composed нужен composed_type (код shared_type)");
             }
-            if (!repo.sharedTypeExists(spec.composedType())) {
-                throw new ApiException("composed_type ссылается на несуществующий shared_type: "
-                        + spec.composedType());
+            var sharedType = repo.findSharedType(spec.composedType())
+                    .orElseThrow(() -> new ApiException("composed_type ссылается на несуществующий shared_type: " + spec.composedType()));
+            if ("archived".equals(sharedType.status())) {
+                throw new ApiException("structured type в архиве, использовать нельзя: " + spec.composedType());
             }
         }
     }

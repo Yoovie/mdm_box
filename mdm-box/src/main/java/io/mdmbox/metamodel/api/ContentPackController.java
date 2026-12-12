@@ -20,7 +20,7 @@ import org.springframework.web.multipart.MultipartFile;
 import io.mdmbox.metamodel.service.ContentPackService;
 import io.mdmbox.metamodel.service.ContentPackService.ContentPackReport;
 import io.mdmbox.metamodel.service.MetamodelService;
-import io.mdmbox.metamodel.store.MetamodelRepository.SharedTypeRow;
+import io.mdmbox.metamodel.service.MetamodelService.SharedTypeView;
 
 @RestController
 @RequestMapping("/api/metamodel")
@@ -40,7 +40,7 @@ public class ContentPackController {
     }
 
     @GetMapping("/shared-types")
-    public List<SharedTypeRow> sharedTypes() {
+    public List<SharedTypeView> sharedTypes() {
         return metamodel.sharedTypes();
     }
 
@@ -65,6 +65,18 @@ public class ContentPackController {
     public Map<String, Object> deleteSharedType(@PathVariable String code) {
         metamodel.deleteSharedType(code);
         return Map.of("deleted", code);
+    }
+
+    @PostMapping("/shared-types/{code}/archive")
+    public Map<String, Object> archiveSharedType(@PathVariable String code) {
+        metamodel.archiveSharedType(code);
+        return Map.of("archived", code);
+    }
+
+    @PostMapping("/shared-types/{code}/unarchive")
+    public Map<String, Object> unarchiveSharedType(@PathVariable String code) {
+        metamodel.unarchiveSharedType(code);
+        return Map.of("unarchived", code);
     }
 
     private String toJson(Object value) {
@@ -101,6 +113,18 @@ public class ContentPackController {
     public Map<String, Object> deleteEnumType(@PathVariable String code) {
         metamodel.deleteEnumType(code);
         return Map.of("deleted", code);
+    }
+
+    @PostMapping("/enum-types/{code}/archive")
+    public Map<String, Object> archiveEnumType(@PathVariable String code) {
+        metamodel.archiveEnumType(code);
+        return Map.of("archived", code);
+    }
+
+    @PostMapping("/enum-types/{code}/unarchive")
+    public Map<String, Object> unarchiveEnumType(@PathVariable String code) {
+        metamodel.unarchiveEnumType(code);
+        return Map.of("unarchived", code);
     }
 
     public record CreateSharedTypeRequest(String code, String name, List<Map<String, Object>> fields) {}
