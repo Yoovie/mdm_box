@@ -36,6 +36,7 @@ public class MetamodelService {
     private static final Set<String> DATA_TYPES = Set.of(
             "string", "integer", "decimal", "boolean", "date", "timestamp",
             "enum", "ref", "composed");
+    private static final Set<String> MASKING_POLICIES = Set.of("none", "full", "partial");
 
     private final MetamodelRepository repo;
     private final GenerationService generation;
@@ -86,7 +87,8 @@ public class MetamodelService {
                 repo.insertAttribute(versionId, attribute.code(), attribute.name(), attribute.dataType(),
                         attribute.required(), attribute.matchKey(), attribute.uniquePerEntity(),
                         attribute.personalData(), attribute.multiple(), attribute.refTargets(),
-                        attribute.enumOptions(), attribute.enumType(), attribute.composedType(), attribute.validation());
+                        attribute.enumOptions(), attribute.enumType(), attribute.composedType(), attribute.validation(),
+                        attribute.maskingPolicy(), attribute.maskingFields());
             }
         });
         return repo.findDraft(entity.id()).orElseThrow().version();
@@ -126,12 +128,12 @@ public class MetamodelService {
                 repo.updateAttribute(draft.id(), spec.code(), spec.name(), spec.dataType(),
                         spec.required(), spec.matchKey(), spec.uniquePerEntity(), spec.personalData(),
                         spec.multiple(), spec.refTargets(), spec.enumOptions(), spec.enumType(), spec.composedType(),
-                        spec.validation());
+                        spec.validation(), spec.maskingPolicy(), spec.maskingFields());
             } else {
                 repo.insertAttribute(draft.id(), spec.code(), spec.name(), spec.dataType(),
                         spec.required(), spec.matchKey(), spec.uniquePerEntity(), spec.personalData(),
                         spec.multiple(), spec.refTargets(), spec.enumOptions(), spec.enumType(), spec.composedType(),
-                        spec.validation());
+                        spec.validation(), spec.maskingPolicy(), spec.maskingFields());
             }
         }
         return draft.version();
@@ -149,7 +151,7 @@ public class MetamodelService {
             repo.insertAttribute(draft.id(), spec.code(), spec.name(), spec.dataType(),
                     spec.required(), spec.matchKey(), spec.uniquePerEntity(), spec.personalData(),
                     spec.multiple(), spec.refTargets(), spec.enumOptions(), spec.enumType(), spec.composedType(),
-                    spec.validation());
+                    spec.validation(), spec.maskingPolicy(), spec.maskingFields());
         } catch (DataIntegrityViolationException e) {
             throw ApiException.conflict("атрибут уже существует в draft: " + spec.code());
         }
@@ -165,7 +167,8 @@ public class MetamodelService {
         validateSpec(spec);
         int updated = repo.updateAttribute(draft.id(), attrCode, spec.name(), spec.dataType(),
                 spec.required(), spec.matchKey(), spec.uniquePerEntity(), spec.personalData(),
-                spec.multiple(), spec.refTargets(), spec.enumOptions(), spec.enumType(), spec.composedType(), spec.validation());
+                spec.multiple(), spec.refTargets(), spec.enumOptions(), spec.enumType(), spec.composedType(),
+                spec.validation(), spec.maskingPolicy(), spec.maskingFields());
         if (updated == 0) {
             throw ApiException.notFound("атрибут не найден в draft: " + attrCode);
         }
@@ -577,6 +580,60 @@ public class MetamodelService {
                 throw new ApiException("structured type в архиве, использовать нельзя: " + spec.composedType());
             }
         }
+        validateMasking(spec);
+    }
+
+    private void validateMasking(AttributeSpec spec) {
+        String policy = spec.maskingPolicy();
+        if (!MASKING_POLICIES.contains(policy)) {
+            throw new ApiException("masking_policy должен быть none, full или partial: " + policy);
+        }
+        if (!"partial".equals(policy)) {
+            if (spec.maskingFields() != null && !spec.maskingFields().isBlank()) {
+                throw new ApiException("masking_fields допускается только при masking_policy=partial: "
+                        + spec.code());
+            }
+            return;
+        }
+        if (!"composed".equals(spec.dataType())) {
+            throw new ApiException("частичное маскирование доступно только для composed-атрибута: "
+                    + spec.code());
+        }
+        List<String> fields = jsonStrings(spec.maskingFields(), "masking_fields");
+        if (fields.isEmpty()) {
+            throw new ApiException("для частичного маскирования выберите хотя бы одно поле: " + spec.code());
+        }
+        if (new HashSet<>(fields).size() != fields.size()) {
+            throw new ApiException("masking_fields не должен содержать дубликаты: " + spec.code());
+        }
+        SharedTypeRow sharedType = repo.findSharedType(spec.composedType())
+                .orElseThrow(() -> new ApiException("composed_type ссылается на несуществующий shared_type: "
+                        + spec.composedType()));
+        Set<String> known = sharedTypeFieldCodes(sharedType.fields());
+        for (String field : fields) {
+            if (!known.contains(field)) {
+                throw new ApiException("masking_fields ссылается на несуществующее поле " + field
+                        + " в shared_type " + spec.composedType());
+            }
+        }
+    }
+
+    private Set<String> sharedTypeFieldCodes(String fieldsJson) {
+        try {
+            com.fasterxml.jackson.databind.JsonNode fields = mapper.readTree(fieldsJson);
+            Set<String> codes = new HashSet<>();
+            if (fields != null && fields.isArray()) {
+                for (com.fasterxml.jackson.databind.JsonNode field : fields) {
+                    com.fasterxml.jackson.databind.JsonNode code = field.get("code");
+                    if (code != null && code.isTextual()) {
+                        codes.add(code.asText());
+                    }
+                }
+            }
+            return codes;
+        } catch (Exception e) {
+            throw new ApiException("не удалось прочитать поля shared_type: " + e.getMessage());
+        }
     }
 
     private List<String> jsonStrings(String json, String field) {
@@ -609,5 +666,20 @@ public class MetamodelService {
     public record AttributeSpec(String code, String name, String dataType,
                                 boolean required, boolean matchKey, boolean uniquePerEntity,
                                 boolean personalData, boolean multiple, String refTargets,
-                                String enumOptions, String enumType, String composedType, String validation) {}
+                                String enumOptions, String enumType, String composedType, String validation,
+                                String maskingPolicy, String maskingFields) {
+
+        public AttributeSpec {
+            maskingPolicy = maskingPolicy == null || maskingPolicy.isBlank() ? "none" : maskingPolicy;
+        }
+
+        /** Совместимый конструктор для кода и тестов без маскирования. */
+        public AttributeSpec(String code, String name, String dataType,
+                             boolean required, boolean matchKey, boolean uniquePerEntity,
+                             boolean personalData, boolean multiple, String refTargets,
+                             String enumOptions, String enumType, String composedType, String validation) {
+            this(code, name, dataType, required, matchKey, uniquePerEntity, personalData, multiple,
+                    refTargets, enumOptions, enumType, composedType, validation, "none", null);
+        }
+    }
 }

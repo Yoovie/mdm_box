@@ -33,6 +33,7 @@ import io.mdmbox.metamodel.store.MetamodelRepository;
 import io.mdmbox.metamodel.store.MetamodelRepository.AttributeRow;
 import io.mdmbox.metamodel.store.MetamodelRepository.EntityRow;
 import io.mdmbox.records.api.RecordController;
+import io.mdmbox.records.service.AttributeMasker;
 import io.mdmbox.records.service.CreateRequestService;
 import io.mdmbox.records.service.CreateRequestService.CreateResponse;
 import io.mdmbox.records.service.UpdateRecordService;
@@ -58,7 +59,7 @@ class ApiContractTest {
         var converter = new MappingJackson2HttpMessageConverter(mapper);
         recordsMvc = MockMvcBuilders.standaloneSetup(new RecordController(
                 createRequests, updateRecords, mock(RecordRepository.class),
-                metamodelRepository, mapper)).setMessageConverters(converter).build();
+                metamodelRepository, new AttributeMasker(mapper), mapper)).setMessageConverters(converter).build();
         metamodelMvc = MockMvcBuilders.standaloneSetup(
                 new MetamodelController(metamodelService, mapper)).setMessageConverters(converter).build();
     }
@@ -91,7 +92,7 @@ class ApiContractTest {
     void metamodelResponsesUseSnakeCase() throws Exception {
         EntityRow entity = new EntityRow(1, "legal_entity", "Юридическое лицо", "flat", "LE", "active");
         AttributeRow attribute = new AttributeRow(1, "inn", "ИНН", "string", true, true, true,
-                false, false, null, null, null, null, "{\"regex\":\"^\\\\d{10}$\"}", false);
+                false, false, null, null, null, null, "{\"regex\":\"^\\\\d{10}$\"}", "none", null, false);
         when(metamodelService.describe("legal_entity")).thenReturn(Map.of(
                 "entity", entity,
                 "published", Map.of("version", 1, "attributes", List.of(attribute))));
@@ -104,6 +105,8 @@ class ApiContractTest {
                 .andExpect(jsonPath("$.published.attributes[0].match_key").value(true))
                 .andExpect(jsonPath("$.published.attributes[0].unique_per_entity").value(true))
                 .andExpect(jsonPath("$.published.attributes[0].multiple").value(false))
+                .andExpect(jsonPath("$.published.attributes[0].masking_policy").value("none"))
+                .andExpect(jsonPath("$.published.attributes[0].maskingFields").doesNotExist())
                 .andExpect(jsonPath("$.published.attributes[0].dataType").doesNotExist());
     }
 

@@ -24,7 +24,7 @@ public class RecordRepository {
                              String value, String validFrom, String validTo) {}
 
     public record RecordListRow(long id, String goldenKey, String status, int version,
-                                String validFrom, String value) {}
+                                long entityVersionId, String validFrom, String value) {}
 
     public record VersionHistoryRow(int version, long entityVersionId, String validFrom, String validTo,
                                     String author, String changeReason, String value) {}
@@ -168,7 +168,8 @@ public class RecordRepository {
     public List<RecordListRow> findRecords(long entityId, int limit, Long cursor, String status,
                                            Map<String, String> attributeFilters) {
         StringBuilder sql = new StringBuilder("""
-                SELECT r.id, r.golden_key, r.status, current.version, current.valid_from, current.value
+                SELECT r.id, r.golden_key, r.status, current.version, current.entity_version_id,
+                       current.valid_from, current.value
                 FROM record r
                 JOIN record_version current
                   ON current.id = r.current_version_id AND current.entity_id = r.entity_id
@@ -193,7 +194,8 @@ public class RecordRepository {
         args.add(limit);
         return jdbc.query(sql.toString(), (rs, n) -> new RecordListRow(
                 rs.getLong("id"), rs.getString("golden_key"), rs.getString("status"),
-                rs.getInt("version"), rs.getString("valid_from"), rs.getString("value")), args.toArray());
+                rs.getInt("version"), rs.getLong("entity_version_id"),
+                rs.getString("valid_from"), rs.getString("value")), args.toArray());
     }
 
     public List<VersionHistoryRow> findVersionHistory(long entityId, long recordId) {

@@ -181,6 +181,7 @@ test('полный сценарий MDM на живом бэкенде', async (
   await expect(page.getByRole('heading', { name: 'Черновая версия v2', exact: true })).toHaveCount(0)
 
   await page.getByRole('link', { name: 'Запросы', exact: true }).click()
+  await page.getByRole('button', { name: 'JSON', exact: true }).click()
   await page.getByLabel('Source system', { exact: true }).fill(sourceSystem)
   await page.getByLabel('Source request ID').fill(requestId)
   await page.getByLabel('Сущность', { exact: true }).selectOption(entityCode)
@@ -212,6 +213,16 @@ test('полный сценарий MDM на живом бэкенде', async (
   await expect(page.getByText('REJECTED', { exact: true })).toBeVisible()
   await expect(page.getByText(/phones\[0\]\.number.*regex/)).toBeVisible()
   await expect(page.getByText(/phones\[0\].*неизвестное поле: extra/)).toBeVisible()
+
+  // Создание через форму: поля подставляются из опубликованной метамодели.
+  await page.getByLabel('Attributes JSON', { exact: true }).fill('{}')
+  await page.getByRole('button', { name: 'Форма', exact: true }).click()
+  await page.getByRole('button', { name: 'Новый request ID' }).click()
+  await page.getByLabel('Внешний идентификатор', { exact: true }).fill('E2E-FORM')
+  await page.getByLabel('Наименование', { exact: true }).fill('Создано через форму')
+  await page.getByLabel('Статус поставщика', { exact: true }).selectOption('active')
+  await page.getByRole('button', { name: 'Выполнить create-request' }).click()
+  await expect(page.getByText('OK_NEW', { exact: true })).toBeVisible()
 
   await page.getByRole('link', { name: 'Записи', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Записи', exact: true })).toBeVisible()

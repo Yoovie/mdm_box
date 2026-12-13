@@ -36,10 +36,12 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.PropertyNamingStrategies;
 
 import io.mdmbox.common.ApiException;
 import io.mdmbox.integration.outbox.OutboxController;
 import io.mdmbox.integration.outbox.OutboxService;
+import io.mdmbox.metamodel.api.MetamodelController;
 import io.mdmbox.metamodel.generation.GenerationService;
 import io.mdmbox.metamodel.service.ContentPackService;
 import io.mdmbox.metamodel.service.MetamodelService;
@@ -47,6 +49,7 @@ import io.mdmbox.metamodel.service.MetamodelService.AttributeSpec;
 import io.mdmbox.metamodel.store.MetamodelRepository;
 import io.mdmbox.metamodel.store.MetamodelRepository.AttributeRow;
 import io.mdmbox.records.api.RecordController;
+import io.mdmbox.records.service.AttributeMasker;
 import io.mdmbox.records.service.CreateRequestService;
 import io.mdmbox.records.service.CsvImportService;
 import io.mdmbox.records.service.RecordActivationService;
@@ -107,7 +110,8 @@ class EndToEndTest {
         activationService = new RecordActivationService(
                 mapper, records, outbox, transactions.getTransactionManager());
         recordController = new RecordController(
-                createRequestService, updateRecordService, records, metamodelRepo, mapper);
+                createRequestService, updateRecordService, records, metamodelRepo,
+                new AttributeMasker(mapper), mapper);
 
         // Сущность legal_entity: ИНН — match key + unique + regex
         metamodelService.createEntity("legal_entity", "Юридическое лицо", "flat", "LE");
@@ -497,6 +501,106 @@ class EndToEndTest {
         metamodelService.addAttribute("typed_entity", new AttributeSpec(
                 "status_active", "Статус", "enum", false, false, false, false, false,
                 null, null, "status_test", null, null));
+    }
+
+    @Test
+    void maskingPoliciesHideValuesOnReadWithoutChangingStoredData() {
+        metamodelService.createSharedType("mask_address", "Адрес", """
+                [
+                  {"code":"city","name":"Город","data_type":"string"},
+                  {"code":"street","name":"Улица","data_type":"string"},
+                  {"code":"zip","name":"Индекс","data_type":"string"}
+                ]
+                """);
+        metamodelService.createEntity("masked_person", "Человек", "flat", "MPS");
+        metamodelService.addAttribute("masked_person", new AttributeSpec(
+                "full_name", "ФИО", "string", false, false, false, true, false,
+                null, null, null, null, null, "full", null));
+        metamodelService.addAttribute("masked_person", new AttributeSpec(
+                "age", "Возраст", "integer", false, false, false, false, false,
+                null, null, null, null, null, "full", null));
+        metamodelService.addAttribute("masked_person", new AttributeSpec(
+                "address", "Адрес", "composed", false, false, false, false, false,
+                null, null, null, "mask_address", null, "partial", "[\"street\"]"));
+        metamodelService.addAttribute("masked_person", new AttributeSpec(
+                "note", "Заметка", "string", false, false, false, false, false,
+                null, null, null, null, null, "none", null));
+        metamodelService.publish("masked_person");
+
+        var created = createRequestService.handle(new CreateRequest(
+                "erp", "mask-1", "masked_person",
+                Map.of("full_name", "Иванов Иван", "age", 42,
+                        "address", Map.of("city", "Иркутск", "street", "Ленина", "zip", "664000"),
+                        "note", "видно")));
+        assertEquals("OK_NEW", created.result());
+
+        JsonNode current = (JsonNode) recordController.getCurrent(
+                "masked_person", created.golden_key()).get("attributes");
+        assertEquals("***", current.get("full_name").asText());
+        assertEquals("***", current.get("age").asText());
+        assertEquals("***", current.get("address").get("street").asText());
+        assertEquals("Иркутск", current.get("address").get("city").asText());
+        assertEquals("664000", current.get("address").get("zip").asText());
+        assertEquals("видно", current.get("note").asText());
+
+        // Маскирование только выходное: в БД значение остаётся полным.
+        assertEquals("Иванов Иван", jdbc.queryForObject("""
+                SELECT rv.value->>'full_name'
+                FROM record_version rv
+                JOIN record r ON r.id = rv.record_id AND r.entity_id = rv.entity_id
+                WHERE r.golden_key = ?
+                """, String.class, created.golden_key()));
+
+        // Список и история версий маскируются так же, как current-чтение.
+        var list = recordController.list("masked_person", 50, null, null, Map.of());
+        assertEquals("***", list.items().get(0).attributes().get("full_name").asText());
+        var versions = recordController.versions("masked_person", created.golden_key());
+        assertEquals("***", versions.get(0).attributes().get("full_name").asText());
+
+        // Частичное маскирование допустимо только для composed и только по полям типа.
+        metamodelService.createDraft("masked_person");
+        assertThrows(ApiException.class, () -> metamodelService.addAttribute("masked_person",
+                new AttributeSpec("bad_full", "Плохо", "string", false, false, false, false, false,
+                        null, null, null, null, null, "partial", "[\"street\"]")));
+        assertThrows(ApiException.class, () -> metamodelService.addAttribute("masked_person",
+                new AttributeSpec("bad_address", "Плохо", "composed", false, false, false, false, false,
+                        null, null, null, "mask_address", null, "partial", "[\"unknown_field\"]")));
+    }
+
+    @Test
+    void saveDraftKeepsMaskingPolicyFromHttpPayload() throws Exception {
+        metamodelService.createEntity("mask_save", "Маска", "flat", "MKS");
+        ObjectMapper snake = new ObjectMapper()
+                .setPropertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE);
+        MetamodelController controller = new MetamodelController(metamodelService, snake);
+        var request = snake.readValue("""
+                {"attributes":[
+                  {"code":"secret","name":"Секрет","data_type":"string","masking_policy":"full"},
+                  {"code":"hidden","name":"Скрыто","data_type":"string","masking_policy":"none"}
+                ]}
+                """, MetamodelController.SaveDraftRequest.class);
+
+        controller.saveDraft("mask_save", request);
+
+        Map<String, String> policies = new java.util.HashMap<>();
+        for (var row : jdbc.queryForList("""
+                SELECT a.code, a.masking_policy
+                FROM attribute a
+                JOIN entity_version ev ON ev.id = a.entity_version_id
+                JOIN entity e ON e.id = ev.entity_id
+                WHERE e.code = 'mask_save'
+                """)) {
+            policies.put((String) row.get("code"), (String) row.get("masking_policy"));
+        }
+        assertEquals("full", policies.get("secret"));
+        assertEquals("none", policies.get("hidden"));
+
+        // Ответ API тоже должен содержать snake_case-поле политики.
+        @SuppressWarnings("unchecked")
+        Map<String, Object> draft = (Map<String, Object>) controller.describe("mask_save").get("draft");
+        String json = snake.writeValueAsString(draft);
+        assertTrue(json.contains("\"masking_policy\":\"full\""));
+        assertTrue(json.contains("\"masking_policy\":\"none\""));
     }
 
     @Test

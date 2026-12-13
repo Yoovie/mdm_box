@@ -47,6 +47,39 @@ const defaultFields = `[
   {"code": "values", "name": "Значения", "data_type": "decimal", "required": false, "multiple": true}
 ]`
 
+const fieldKeyOrder = [
+  'code', 'name', 'data_type', 'required', 'multiple',
+  'enum_type', 'enum_options', 'composed_type', 'validation', 'personal_data',
+]
+
+function inlineJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(inlineJson).join(', ')}]`
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>)
+    return `{${entries.map(([key, item]) => `${JSON.stringify(key)}: ${inlineJson(item)}`).join(', ')}}`
+  }
+  return JSON.stringify(value)
+}
+
+/** Приводит поля типа к тому же виду, что и заготовка при создании: один объект — одна строка. */
+function formatFields(value: string) {
+  try {
+    const parsed: unknown = JSON.parse(value)
+    if (!Array.isArray(parsed)) return value
+    const lines = parsed.map(item => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return inlineJson(item)
+      const source = item as Record<string, unknown>
+      const ordered: Record<string, unknown> = {}
+      for (const key of fieldKeyOrder) if (key in source) ordered[key] = source[key]
+      for (const key of Object.keys(source)) if (!(key in ordered)) ordered[key] = source[key]
+      return inlineJson(ordered)
+    })
+    return `[\n  ${lines.join(',\n  ')}\n]`
+  } catch {
+    return value
+  }
+}
+
 export function TypesPage() {
   const queryClient = useQueryClient()
   const types = useQuery({ queryKey: ['shared-types'], queryFn: api.sharedTypes })
@@ -107,9 +140,7 @@ export function TypesPage() {
   }
   function startEditType(type: SharedType) {
     setError(''); setNotice(''); setEditingType(type.code); setShowCreate(true)
-    let formatted = type.fields
-    try { formatted = JSON.stringify(JSON.parse(type.fields), null, 2) } catch { /* keep raw */ }
-    setForm({ code: type.code, name: type.name, fields: formatted })
+    setForm({ code: type.code, name: type.name, fields: formatFields(type.fields) })
   }
   function cancelEnumForm() { setShowEnumCreate(false); setEditingEnum(null); setEnumForm({ code: '', name: '', options: '' }) }
   function cancelTypeForm() { setShowCreate(false); setEditingType(null); setForm({ code: '', name: '', fields: defaultFields }) }

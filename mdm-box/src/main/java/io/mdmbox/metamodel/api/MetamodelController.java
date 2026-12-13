@@ -61,7 +61,8 @@ public class MetamodelController {
                         attribute.required(), attribute.match_key(), attribute.unique_per_entity(),
                         attribute.personal_data(), attribute.multiple(),
                         toJson(attribute.ref_targets()), toJson(attribute.enum_options()),
-                        attribute.enum_type(), attribute.composed_type(), toJson(attribute.validation())))
+                        attribute.enum_type(), attribute.composed_type(), toJson(attribute.validation()),
+                        attribute.masking_policy(), toJson(attribute.masking_fields())))
                 .toList();
         return Map.of("version", service.saveDraft(code, specs));
     }
@@ -78,7 +79,8 @@ public class MetamodelController {
                 req.code(), req.name(), req.data_type(),
                 req.required(), req.match_key(), req.unique_per_entity(), req.personal_data(), req.multiple(),
                 toJson(req.ref_targets()), toJson(req.enum_options()),
-                req.enum_type(), req.composed_type(), toJson(req.validation())));
+                req.enum_type(), req.composed_type(), toJson(req.validation()),
+                req.masking_policy(), toJson(req.masking_fields())));
         return ResponseEntity.status(HttpStatus.CREATED).body(Map.of("added", req.code()));
     }
 
@@ -89,7 +91,8 @@ public class MetamodelController {
                 req.code(), req.name(), req.data_type(),
                 req.required(), req.match_key(), req.unique_per_entity(), req.personal_data(), req.multiple(),
                 toJson(req.ref_targets()), toJson(req.enum_options()),
-                req.enum_type(), req.composed_type(), toJson(req.validation())));
+                req.enum_type(), req.composed_type(), toJson(req.validation()),
+                req.masking_policy(), toJson(req.masking_fields())));
         return Map.of("updated", attrCode);
     }
 
@@ -133,5 +136,6 @@ public class MetamodelController {
                                    boolean required, boolean match_key,
                                    boolean unique_per_entity, boolean personal_data, boolean multiple,
                                    List<String> ref_targets, List<String> enum_options,
-                                   String enum_type, String composed_type, Map<String, Object> validation) {}
+                                   String enum_type, String composed_type, Map<String, Object> validation,
+                                   String masking_policy, List<String> masking_fields) {}
 }

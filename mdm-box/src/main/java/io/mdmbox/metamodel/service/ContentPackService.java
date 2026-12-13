@@ -35,7 +35,8 @@ public class ContentPackService {
             "code", "name", "kind", "key_prefix", "description", "match_keys", "attributes", "constraints");
     private static final Set<String> ATTRIBUTE_FIELDS = Set.of(
             "code", "name", "data_type", "required", "match_key", "unique_per_entity",
-            "personal_data", "multiple", "ref_targets", "enum_options", "composed_type", "validation", "default");
+            "personal_data", "multiple", "ref_targets", "enum_options", "composed_type", "validation",
+            "masking_policy", "masking_fields", "default");
 
     private final MetamodelService metamodel;
     private final MetamodelRepository repo;
@@ -170,6 +171,10 @@ public class ContentPackService {
                 ? string(source.get("composed_type"), path + "." + code + ".composed_type") : null;
         Map<String, Object> validation = normalizeValidation(
                 source.get("validation"), path + "." + code + ".validation", warnings);
+        String maskingPolicy = source.containsKey("masking_policy")
+                ? string(source.get("masking_policy"), path + "." + code + ".masking_policy") : "none";
+        List<String> maskingFields = source.containsKey("masking_fields")
+                ? stringList(source.get("masking_fields"), path + "." + code + ".masking_fields", true) : null;
         if (source.containsKey("default")) {
             warnings.add(code + ": default не поддержан текущей метамоделью и не импортирован");
         }
@@ -184,7 +189,7 @@ public class ContentPackService {
                         && bool(source.get("personal_data"), path + "." + code + ".personal_data"),
                 source.containsKey("multiple")
                         && bool(source.get("multiple"), path + "." + code + ".multiple"),
-                refTargets, enumOptions, composedType, validation);
+                refTargets, enumOptions, composedType, validation, maskingPolicy, maskingFields);
     }
 
     private Map<String, Object> normalizeValidation(Object value, String path, List<String> warnings) {
@@ -228,7 +233,7 @@ public class ContentPackService {
                 attribute.required(), attribute.matchKey(), attribute.uniquePerEntity(), attribute.personalData(),
                 attribute.multiple(), toJson(attribute.refTargets()), toJson(attribute.enumOptions()),
                 null, attribute.composedType(),
-                toJson(attribute.validation()));
+                toJson(attribute.validation()), attribute.maskingPolicy(), toJson(attribute.maskingFields()));
     }
 
     private Map<String, Object> attributeMap(NormalizedAttribute attribute) {
@@ -243,6 +248,10 @@ public class ContentPackService {
         if (attribute.enumOptions() != null) result.put("enum_options", attribute.enumOptions());
         if (attribute.composedType() != null) result.put("composed_type", attribute.composedType());
         if (attribute.validation() != null) result.put("validation", attribute.validation());
+        if (attribute.maskingPolicy() != null && !"none".equals(attribute.maskingPolicy())) {
+            result.put("masking_policy", attribute.maskingPolicy());
+        }
+        if (attribute.maskingFields() != null) result.put("masking_fields", attribute.maskingFields());
         return result;
     }
 
@@ -411,6 +420,6 @@ public class ContentPackService {
     private record NormalizedAttribute(String code, String name, String dataType, boolean required,
                                        boolean matchKey, boolean uniquePerEntity, boolean personalData,
                                        boolean multiple, List<String> refTargets, List<String> enumOptions,
-                                       String composedType,
-                                       Map<String, Object> validation) {}
+                                       String composedType, Map<String, Object> validation,
+                                       String maskingPolicy, List<String> maskingFields) {}
 }

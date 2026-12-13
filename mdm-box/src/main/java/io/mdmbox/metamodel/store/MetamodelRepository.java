@@ -1,7 +1,11 @@
 package io.mdmbox.metamodel.store;
 
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -29,7 +33,7 @@ public class MetamodelRepository {
                                boolean required, boolean matchKey, boolean uniquePerEntity,
                                boolean personalData, boolean multiple, String refTargets,
                                String enumOptions, String enumType, String composedType, String validation,
-                               boolean deprecated) {}
+                               String maskingPolicy, String maskingFields, boolean deprecated) {}
 
     private static final RowMapper<EntityRow> ENTITY_MAPPER = (rs, n) -> new EntityRow(
             rs.getLong("id"), rs.getString("code"), rs.getString("name"),
@@ -50,7 +54,8 @@ public class MetamodelRepository {
             rs.getString("data_type"), rs.getBoolean("required"), rs.getBoolean("match_key"),
             rs.getBoolean("unique_per_entity"), rs.getBoolean("personal_data"), rs.getBoolean("multiple"),
             rs.getString("ref_targets"), rs.getString("enum_options"), rs.getString("enum_type"),
-            rs.getString("composed_type"), rs.getString("validation"), rs.getBoolean("deprecated"));
+            rs.getString("composed_type"), rs.getString("validation"),
+            rs.getString("masking_policy"), rs.getString("masking_fields"), rs.getBoolean("deprecated"));
 
     private final JdbcTemplate jdbc;
 
@@ -282,37 +287,46 @@ public class MetamodelRepository {
     public long insertAttribute(long entityVersionId, String code, String name, String dataType,
                                 boolean required, boolean matchKey, boolean uniquePerEntity,
                                 boolean personalData, boolean multiple, String refTargets,
-                                String enumOptions, String enumType, String composedType, String validation) {
+                                String enumOptions, String enumType, String composedType, String validation,
+                                String maskingPolicy, String maskingFields) {
         String typeCode = "enum".equals(dataType) ? enumType : "composed".equals(dataType) ? composedType : dataType;
+        String policy = maskingPolicy == null || maskingPolicy.isBlank() ? "none" : maskingPolicy;
+        String fields = "partial".equals(policy) ? maskingFields : null;
         Long id = jdbc.queryForObject(
                 """
                 INSERT INTO attribute (entity_version_id, code, name, data_type, required,
                                        match_key, unique_per_entity, personal_data, multiple,
-                                       ref_targets, enum_options, enum_type, composed_type, validation, type_code)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?, ?, ?::jsonb, ?)
+                                       ref_targets, enum_options, enum_type, composed_type, validation,
+                                       masking_policy, masking_fields, type_code)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?, ?, ?::jsonb, ?, ?::jsonb, ?)
                 RETURNING id
                 """,
                 Long.class, entityVersionId, code, name, dataType, required,
                 matchKey, uniquePerEntity, personalData, multiple, refTargets, enumOptions,
-                enumType, composedType, validation, typeCode);
+                enumType, composedType, validation, policy, fields, typeCode);
         return id;
     }
 
     public int updateAttribute(long entityVersionId, String code, String name, String dataType,
                                boolean required, boolean matchKey, boolean uniquePerEntity,
                                boolean personalData, boolean multiple, String refTargets,
-                               String enumOptions, String enumType, String composedType, String validation) {
+                               String enumOptions, String enumType, String composedType, String validation,
+                               String maskingPolicy, String maskingFields) {
         String typeCode = "enum".equals(dataType) ? enumType : "composed".equals(dataType) ? composedType : dataType;
+        String policy = maskingPolicy == null || maskingPolicy.isBlank() ? "none" : maskingPolicy;
+        String fields = "partial".equals(policy) ? maskingFields : null;
         return jdbc.update(
                 """
                 UPDATE attribute SET name = ?, data_type = ?, required = ?, match_key = ?,
                                      unique_per_entity = ?, personal_data = ?, multiple = ?,
                                      ref_targets = ?::jsonb, enum_options = ?::jsonb,
-                                     enum_type = ?, composed_type = ?, validation = ?::jsonb, type_code = ?
+                                     enum_type = ?, composed_type = ?, validation = ?::jsonb,
+                                     masking_policy = ?, masking_fields = ?::jsonb, type_code = ?
                 WHERE entity_version_id = ? AND code = ?
                 """,
                 name, dataType, required, matchKey, uniquePerEntity, personalData, multiple,
-                refTargets, enumOptions, enumType, composedType, validation, typeCode, entityVersionId, code);
+                refTargets, enumOptions, enumType, composedType, validation, policy, fields,
+                typeCode, entityVersionId, code);
     }
 
     public int deleteAttribute(long entityVersionId, String code) {
@@ -335,5 +349,24 @@ public class MetamodelRepository {
         return jdbc.query(
                 "SELECT * FROM attribute WHERE entity_version_id = ? ORDER BY code",
                 ATTRIBUTE_MAPPER, entityVersionId);
+    }
+
+    /** Атрибуты сразу для набора версий метамодели — чтобы не делать N+1 при чтении списка. */
+    public Map<Long, List<AttributeRow>> attributesOfVersions(Collection<Long> entityVersionIds) {
+        if (entityVersionIds == null || entityVersionIds.isEmpty()) {
+            return Map.of();
+        }
+        List<Long> ids = entityVersionIds.stream().distinct().toList();
+        String placeholders = String.join(", ", java.util.Collections.nCopies(ids.size(), "?"));
+        record VersionAttribute(long entityVersionId, AttributeRow attribute) {}
+        List<VersionAttribute> rows = jdbc.query(
+                "SELECT * FROM attribute WHERE entity_version_id IN (" + placeholders + ") ORDER BY code",
+                (rs, n) -> new VersionAttribute(rs.getLong("entity_version_id"), ATTRIBUTE_MAPPER.mapRow(rs, n)),
+                ids.toArray());
+        Map<Long, List<AttributeRow>> result = new HashMap<>();
+        for (VersionAttribute row : rows) {
+            result.computeIfAbsent(row.entityVersionId(), key -> new ArrayList<>()).add(row.attribute());
+        }
+        return result;
     }
 }

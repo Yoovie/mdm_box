@@ -74,6 +74,12 @@ curl -X DELETE localhost:8080/api/metamodel/entities/legal_entity/draft/attribut
 Все операции работают только с draft: при отсутствии атрибута — 404; код атрибута в пути и
 теле точечного `PUT` должен совпадать. Published и superseded остаются неизменными.
 
+Атрибут поддерживает политику маскирования `masking_policy`: `none` (по умолчанию), `full` —
+значение скрывается целиком, `partial` — скрываются только перечисленные в `masking_fields`
+поля составного типа (`data_type: composed`). Политика «Частичное» допустима только для
+`composed`, а список полей сверяется с выбранным `shared_type`. Маскирование применяется
+при чтении записей через API (`***`); в БД и в outbox значения остаются полными по ADR-007.
+
 Публикация в той же транзакции генерирует физику (ADR-003): партиции
 `record_legal_entity` / `record_version_legal_entity` / `record_version_archive_legal_entity`,
 последовательность golden key, индексы по match/unique-атрибутам,

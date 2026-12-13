@@ -27,6 +27,7 @@ import io.mdmbox.common.ApiException;
 import io.mdmbox.metamodel.store.MetamodelRepository;
 import io.mdmbox.metamodel.store.MetamodelRepository.AttributeRow;
 import io.mdmbox.metamodel.store.MetamodelRepository.EntityRow;
+import io.mdmbox.records.service.AttributeMasker;
 import io.mdmbox.records.service.CreateRequestService;
 import io.mdmbox.records.service.CreateRequestService.CreateRequest;
 import io.mdmbox.records.service.CreateRequestService.CreateResponse;
@@ -55,15 +56,17 @@ public class RecordController {
     private final UpdateRecordService updateRecords;
     private final RecordRepository records;
     private final MetamodelRepository metamodel;
+    private final AttributeMasker masker;
     private final ObjectMapper mapper;
 
     public RecordController(CreateRequestService createRequests, UpdateRecordService updateRecords,
                             RecordRepository records, MetamodelRepository metamodel,
-                            ObjectMapper mapper) {
+                            AttributeMasker masker, ObjectMapper mapper) {
         this.createRequests = createRequests;
         this.updateRecords = updateRecords;
         this.records = records;
         this.metamodel = metamodel;
+        this.masker = masker;
         this.mapper = mapper;
     }
 
@@ -121,9 +124,12 @@ public class RecordController {
                 status == null || status.isBlank() ? null : status, attributeFilters);
         boolean hasMore = rows.size() > effectiveLimit;
         List<RecordListRow> page = hasMore ? rows.subList(0, effectiveLimit) : rows;
+        Map<Long, List<AttributeRow>> schemas = metamodel.attributesOfVersions(
+                page.stream().map(RecordListRow::entityVersionId).toList());
         List<RecordListItem> items = page.stream()
                 .map(row -> new RecordListItem(row.goldenKey(), row.status(), row.version(),
-                        row.validFrom(), readAttributes(row.value(), row.goldenKey())))
+                        row.validFrom(), masker.mask(readAttributes(row.value(), row.goldenKey()),
+                                schemas.getOrDefault(row.entityVersionId(), List.of()))))
                 .toList();
         Long nextCursor = hasMore ? page.get(page.size() - 1).id() : null;
         return new RecordListResponse(items, nextCursor);
@@ -135,7 +141,7 @@ public class RecordController {
         return records.findVersionHistory(record.entityId(), record.id()).stream()
                 .map(version -> new RecordVersionItem(version.version(), version.validFrom(), version.validTo(),
                         version.entityVersionId(), version.author(), version.changeReason(),
-                        readAttributes(version.value(), goldenKey)))
+                        readMaskedAttributes(version.value(), goldenKey, version.entityVersionId())))
                 .toList();
     }
 
@@ -182,7 +188,11 @@ public class RecordController {
                 "entity_version_id", version.entityVersionId(),
                 "valid_from", version.validFrom(),
                 "valid_to", version.validTo(),
-                "attributes", readAttributes(version.value(), record.goldenKey()));
+                "attributes", readMaskedAttributes(version.value(), record.goldenKey(), version.entityVersionId()));
+    }
+
+    private JsonNode readMaskedAttributes(String value, String goldenKey, long entityVersionId) {
+        return masker.mask(readAttributes(value, goldenKey), metamodel.attributesOf(entityVersionId));
     }
 
     private JsonNode readAttributes(String value, String goldenKey) {

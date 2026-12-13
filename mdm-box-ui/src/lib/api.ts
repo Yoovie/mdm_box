@@ -51,6 +51,8 @@ export interface Attribute {
   enum_type: string | null
   composed_type: string | null
   validation: string | null
+  masking_policy: string
+  masking_fields: string | null
   deprecated: boolean
 }
 export interface SharedType {
@@ -169,6 +171,8 @@ export interface AttributeInput {
   enum_type: string | null
   composed_type: string | null
   validation: { regex: string } | null
+  masking_policy: string
+  masking_fields: string[] | null
 }
 export interface UpdateInput {
   expected_version: number
