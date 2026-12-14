@@ -84,6 +84,12 @@ public class RecordRepository {
                 versionId, recordId, entityId);
     }
 
+    public void updateStatus(long entityId, long recordId, String status) {
+        jdbc.update(
+                "UPDATE record SET status = ?, updated_at = now() WHERE id = ? AND entity_id = ?",
+                status, recordId, entityId);
+    }
+
     public void closeVersion(long entityId, long versionId, String validTo) {
         jdbc.update(
                 """

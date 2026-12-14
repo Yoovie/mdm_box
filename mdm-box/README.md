@@ -180,6 +180,22 @@ curl -X DELETE localhost:8080/api/records/legal_entity/LE-000001/versions/2
 за скорректированный период и требует непустого `change_reason`. Дата исправления
 не может быть раньше начала текущей версии.
 
+Деактивация переводит запись `active → archived`, не создавая новую версию и не
+меняя valid-time. Событие `Deactivated` с полным снапшотом текущей версии пишется
+в outbox в той же транзакции; повторная деактивация возвращает 409:
+
+```bash
+curl -X POST localhost:8080/api/records/legal_entity/LE-000001/deactivate \
+  -H 'Content-Type: application/json' \
+  -d '{"source_system": "erp", "correlation_id": "deactivate-1",
+       "author": "steward", "change_reason": "дубль контрагента"}'
+# -> {"golden_key": "LE-000001", "status": "archived", "version": 2}
+```
+
+`author` и `change_reason` обязательны. Обновление и деактивация доступны только для
+записей в статусе `active`; архивная запись остаётся доступной для чтения и может
+быть целью `ref`.
+
 5. **Читаем** (ADR-006):
 
 ```bash
@@ -199,7 +215,7 @@ curl localhost:8080/api/records/legal_entity/LE-000001/versions
 `атрибут не индексирован: <code>`. `/versions` возвращает всю историю, включая будущие
 версии, по `version DESC`.
 
-6. **События** Created/Updated лежат в `outbox_event` (конверт по ADR-007).
+6. **События** Created/Updated/Deactivated лежат в `outbox_event` (конверт по ADR-007).
 Payload всегда содержит полный снапшот: `golden_key`, `version`, `entity_version`,
 `record_status`, `valid_from`, `valid_to`, `attributes`.
 Read-only лента доступна с фильтром и лимитом (1–500, по умолчанию 100):
@@ -220,7 +236,7 @@ curl 'localhost:8080/api/outbox?entity=legal_entity&limit=100'
 ```
 src/main/java/io/mdmbox/
   metamodel/      метамодель: api, service, store (ADR-016), generation (ADR-003)
-  records/        записи: create-request + CSV, обновление + scheduler, чтение + as-of (ADR-006)
+  records/        записи: create-request + CSV, обновление/деактивация + scheduler, чтение + as-of (ADR-006)
   integration/    outbox (ADR-007/020)
   common/         ошибки API
 src/main/resources/db/migration/   Flyway-миграции

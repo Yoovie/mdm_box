@@ -129,6 +129,13 @@ export interface CreateResult {
   errors: string[] | null
 }
 export interface UpdateResult { golden_key: string; version: number; entity_version: number }
+export interface DeactivateInput {
+  source_system: string
+  correlation_id: string
+  author: string
+  change_reason: string
+}
+export interface DeactivateResult { golden_key: string; status: string; version: number }
 export interface CsvRow {
   row: number
   source_request_id: string
@@ -244,6 +251,8 @@ export const api = {
     request<CreateResult>('/api/records/create-request', json('POST', body), [422]),
   updateRecord: (entity: string, key: string, body: UpdateInput) =>
     request<UpdateResult>(`/api/records/${encodeURIComponent(entity)}/${encodeURIComponent(key)}`, json('PUT', body)),
+  deactivateRecord: (entity: string, key: string, body: DeactivateInput) =>
+    request<DeactivateResult>(`/api/records/${encodeURIComponent(entity)}/${encodeURIComponent(key)}/deactivate`, json('POST', body)),
   cancelVersion: (entity: string, key: string, version: number) => request<void>(
     `/api/records/${encodeURIComponent(entity)}/${encodeURIComponent(key)}/versions/${version}`, { method: 'DELETE' }),
   importCsv: (file: File, sourceSystem: string, entityCode: string) => {

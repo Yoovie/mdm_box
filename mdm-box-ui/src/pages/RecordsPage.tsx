@@ -11,6 +11,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Badge } from '@/components/ui/badge'
 import { Empty, ErrorAlert, Loading, SuccessAlert } from '@/components/ui/alert'
 import { cn } from '@/lib/utils'
+import { containsMask, maskedPaths, stripMaskedValues } from '@/lib/masking'
 
 function errorText(error: unknown) { return error instanceof Error ? error.message : 'Неизвестная ошибка' }
 function valueText(value: unknown) { return typeof value === 'object' ? JSON.stringify(value) : String(value ?? '—') }
@@ -62,7 +63,12 @@ export function RecordsPage() {
     queryFn: () => api.record(search!.entity, search!.key, new Date(asOf).toISOString()),
     enabled: Boolean(search) && mode === 'asOf' && Boolean(asOf),
   })
-  useEffect(() => { if (current.data) setAttributes(JSON.stringify(current.data.attributes, null, 2)) }, [current.data])
+  const masked = current.data ? maskedPaths(current.data.attributes) : []
+  useEffect(() => {
+    if (!current.data) return
+    const safe = stripMaskedValues(current.data.attributes)
+    setAttributes(JSON.stringify(safe && typeof safe === 'object' && !Array.isArray(safe) ? safe : {}, null, 2))
+  }, [current.data])
 
   function invalidate() {
     void queryClient.invalidateQueries({ queryKey: ['records'] })
@@ -113,6 +119,7 @@ export function RecordsPage() {
       parsed = JSON.parse(attributes) as Record<string, unknown>
       if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object') throw new Error()
     } catch { return setFormError('Attributes должен быть JSON-объектом') }
+    if (containsMask(parsed)) return setFormError('Значение *** — это маска чтения. Заполните скрытые поля заново, чтобы не перезаписать данные.')
     if (!edit.sourceSystem.trim() || !edit.correlationId.trim() || !edit.author.trim()) return setFormError('Заполните source system, correlation ID и автора')
     const validFrom = edit.validFrom ? new Date(edit.validFrom).toISOString() : undefined
     if (validFrom && dateValue(validFrom) < new Date() && !edit.reason.trim()) return setFormError('Для исправления задним числом укажите причину изменения')
@@ -122,7 +129,7 @@ export function RecordsPage() {
   const displayed = mode === 'current' ? current.data : asOfQuery.data
   const displayedError = mode === 'current' ? current.error : asOfQuery.error
   const timelineSelection = timeline.data?.find(version => version.version === selectedTimelineVersion) || null
-  return <><PageHeader title="Записи" description="Список записей, valid-time история и версионированное редактирование" />
+  return <><PageHeader title="Записи" description="Список записей, valid-time история и карточное редактирование" />
     <div className="space-y-5 p-6">
       {entities.error && <ErrorAlert>{errorText(entities.error)}</ErrorAlert>}
       <Panel><PanelContent className="grid grid-cols-[280px_1fr] items-end gap-4">
@@ -165,7 +172,10 @@ export function RecordsPage() {
             {mode === 'asOf' && !asOf ? <Empty>Выберите дату и время для чтения записи</Empty> : mode === 'asOf' && asOfQuery.isLoading ? <Loading label="Чтение valid-time…" /> : displayedError ? <ErrorAlert>{errorText(displayedError)}</ErrorAlert> : displayed && <RecordAttributes record={displayed} />}
           </PanelContent></Panel>
         <div className="grid grid-cols-[1fr_400px] gap-5">
-          <Panel><PanelHeader><PanelTitle>Редактирование · полный снапшот</PanelTitle><PanelDescription>expected_version автоматически установлен в текущую v{current.data.version}</PanelDescription></PanelHeader><PanelContent><form onSubmit={submitUpdate} className="space-y-3">
+          <Panel><PanelHeader><PanelTitle>Редактирование · полный снапшот</PanelTitle><PanelDescription>Карточное редактирование JSON; форма по метамодели и деактивация — в разделе «Запросы». expected_version установлен в текущую v{current.data.version}</PanelDescription></PanelHeader><PanelContent><form onSubmit={submitUpdate} className="space-y-3">
+            {masked.length > 0 && <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+              <strong>Скрыто политикой маскирования:</strong> {masked.join(', ')}. Значения не загружены из API — заполните их заново, иначе они не попадут в новую версию.
+            </div>}
             <div><Label htmlFor="record-attributes">Attributes JSON</Label><Textarea id="record-attributes" className="min-h-44" value={attributes} onChange={event => setAttributes(event.target.value)} /></div>
             <div className="grid grid-cols-2 gap-3"><div><Label htmlFor="edit-source">Source system</Label><Input id="edit-source" value={edit.sourceSystem} onChange={event => setEdit({ ...edit, sourceSystem: event.target.value })} /></div><div><Label htmlFor="edit-correlation">Correlation ID</Label><Input id="edit-correlation" className="mono" value={edit.correlationId} onChange={event => setEdit({ ...edit, correlationId: event.target.value })} /></div>
               <div><Label htmlFor="edit-author">Автор</Label><Input id="edit-author" value={edit.author} onChange={event => setEdit({ ...edit, author: event.target.value })} /></div><div><Label htmlFor="edit-valid-from">valid_from (необязательно)</Label><Input id="edit-valid-from" type="datetime-local" value={edit.validFrom} onChange={event => setEdit({ ...edit, validFrom: event.target.value })} /></div></div>

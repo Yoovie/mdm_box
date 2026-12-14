@@ -31,6 +31,9 @@ import io.mdmbox.records.service.AttributeMasker;
 import io.mdmbox.records.service.CreateRequestService;
 import io.mdmbox.records.service.CreateRequestService.CreateRequest;
 import io.mdmbox.records.service.CreateRequestService.CreateResponse;
+import io.mdmbox.records.service.DeactivationService;
+import io.mdmbox.records.service.DeactivationService.DeactivateRequest;
+import io.mdmbox.records.service.DeactivationService.DeactivateResponse;
 import io.mdmbox.records.service.UpdateRecordService;
 import io.mdmbox.records.service.UpdateRecordService.UpdateRequest;
 import io.mdmbox.records.service.UpdateRecordService.UpdateResponse;
@@ -54,16 +57,19 @@ public class RecordController {
 
     private final CreateRequestService createRequests;
     private final UpdateRecordService updateRecords;
+    private final DeactivationService deactivations;
     private final RecordRepository records;
     private final MetamodelRepository metamodel;
     private final AttributeMasker masker;
     private final ObjectMapper mapper;
 
     public RecordController(CreateRequestService createRequests, UpdateRecordService updateRecords,
+                            DeactivationService deactivations,
                             RecordRepository records, MetamodelRepository metamodel,
                             AttributeMasker masker, ObjectMapper mapper) {
         this.createRequests = createRequests;
         this.updateRecords = updateRecords;
+        this.deactivations = deactivations;
         this.records = records;
         this.metamodel = metamodel;
         this.masker = masker;
@@ -95,6 +101,14 @@ public class RecordController {
                                        @PathVariable String goldenKey,
                                        @PathVariable int version) {
         updateRecords.cancelScheduledVersion(entity, goldenKey, version);
+    }
+
+    /** Деактивация записи: active -> archived без создания новой версии. */
+    @PostMapping("/{entity}/{goldenKey}/deactivate")
+    public DeactivateResponse deactivate(@PathVariable String entity,
+                                         @PathVariable String goldenKey,
+                                         @RequestBody DeactivateRequest request) {
+        return deactivations.handle(entity, goldenKey, request);
     }
 
     @GetMapping("/{entity}")

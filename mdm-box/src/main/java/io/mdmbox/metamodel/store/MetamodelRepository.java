@@ -274,6 +274,12 @@ public class MetamodelRepository {
         return rows.stream().findFirst();
     }
 
+    public Optional<VersionRow> findVersionById(long versionId) {
+        List<VersionRow> rows = jdbc.query(
+                "SELECT * FROM entity_version WHERE id = ?", VERSION_MAPPER, versionId);
+        return rows.stream().findFirst();
+    }
+
     public void markPublished(long versionId) {
         jdbc.update(
                 "UPDATE entity_version SET status = 'published', published_at = now() WHERE id = ?",

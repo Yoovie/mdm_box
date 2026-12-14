@@ -1,21 +1,37 @@
-import { useEffect, useState, type FormEvent } from 'react'
-import { useMutation, useQuery } from '@tanstack/react-query'
-import { Layers, Plus, Type, X } from 'lucide-react'
-import { api, type Attribute, type CreateResult, type EnumType, type SharedType } from '@/lib/api'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Archive, FilePlus2, Layers, PencilLine, Plus, Type, X } from 'lucide-react'
+import {
+  api,
+  ApiError,
+  type Attribute,
+  type CreateResult,
+  type DeactivateResult,
+  type EnumType,
+  type SharedType,
+  type UpdateResult,
+} from '@/lib/api'
 import { PageHeader } from '@/components/Layout'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input, Label, Select, Textarea } from '@/components/ui/input'
 import { Panel, PanelContent, PanelDescription, PanelHeader, PanelTitle } from '@/components/ui/panel'
-import { ErrorAlert, Loading } from '@/components/ui/alert'
-import { cn } from '@/lib/utils'
+import { ErrorAlert, Loading, SuccessAlert } from '@/components/ui/alert'
+import { cn, dateValue } from '@/lib/utils'
+import { containsMask, maskedPaths, stripMaskedValues } from '@/lib/masking'
 
 function errorText(error: unknown) { return error instanceof Error ? error.message : 'Неизвестная ошибка' }
 const resultStyles = { OK_NEW: 'success', OK_EXISTING: 'warning', REJECTED: 'destructive' } as const
 
 const MAX_DEPTH = 8
+const DEFAULT_ATTRIBUTES = '{\n  "inn": "7707083893",\n  "name_full": "ООО Ромашка"\n}'
 
+type Operation = 'create' | 'update' | 'deactivate'
 type Mode = 'form' | 'json'
+type Outcome =
+  | { kind: 'create'; data: CreateResult }
+  | { kind: 'update'; data: UpdateResult }
+  | { kind: 'deactivate'; data: DeactivateResult }
 
 interface FieldSpec {
   code: string
@@ -383,32 +399,179 @@ function SectionHeading({ step, title, hint }: { step: number; title: string; hi
   </div>
 }
 
-export function CreateRequestPage() {
-  const entities = useQuery({ queryKey: ['entities'], queryFn: api.entities })
-  const sharedTypes = useQuery({ queryKey: ['shared-types'], queryFn: api.sharedTypes })
-  const enumTypes = useQuery({ queryKey: ['enum-types'], queryFn: api.enumTypes })
-  const activeEntities = (entities.data ?? []).filter(item => item.status !== 'archived')
-  const [mode, setMode] = useState<Mode>('form')
-  const [form, setForm] = useState({ sourceSystem: 'ui', requestId: `ui-${Date.now()}`, entity: '' })
-  const [formValues, setFormValues] = useState<Record<string, unknown>>({})
-  const [attributes, setAttributes] = useState('{\n  "inn": "7707083893",\n  "name_full": "ООО Ромашка"\n}')
-  const [formError, setFormError] = useState('')
-  const [result, setResult] = useState<CreateResult | null>(null)
-  const description = useQuery({ queryKey: ['entity', form.entity], queryFn: () => api.entity(form.entity), enabled: Boolean(form.entity) })
-  const fields = (description.data?.published?.attributes ?? []).map(toField)
-  useEffect(() => { if (activeEntities.length) setForm(value => activeEntities.some(item => item.code === value.entity) ? value : { ...value, entity: activeEntities[0].code }) }, [activeEntities])
-  const create = useMutation({ mutationFn: api.createRequest, onSuccess: data => { setResult(data); setFormError('') }, onError: error => { setFormError(errorText(error)); setResult(null) } })
-
-  function selectEntity(entity: string) {
-    setForm(value => ({ ...value, entity }))
-    setFormValues({})
-    setResult(null)
-    setFormError('')
+function OutcomeView({ outcome }: { outcome: Outcome }) {
+  if (outcome.kind === 'create') {
+    const data = outcome.data
+    return <div className="space-y-4">
+      <div className="flex items-center gap-2">
+        <span className="text-xs font-medium text-slate-500">Статус</span>
+        <Badge variant={resultStyles[data.result]} className="px-3 py-1.5 text-sm">{data.result}</Badge>
+      </div>
+      {data.golden_key && <div><div className="form-label">Golden key</div><div className="rounded-md border bg-slate-50 p-3 font-mono text-lg font-semibold">{data.golden_key}</div></div>}
+      {data.errors && data.errors.length > 0 && <div><div className="form-label">Ошибки валидации</div><ul className="space-y-2 rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{data.errors.map((error, index) => <li key={index}>• {error}</li>)}</ul></div>}
+    </div>
   }
+  if (outcome.kind === 'update') {
+    const data = outcome.data
+    return <div className="space-y-4">
+      <SuccessAlert>Сохранена версия {data.version}</SuccessAlert>
+      <dl className="divide-y rounded-md border bg-white text-sm">
+        <div className="flex justify-between gap-3 px-3 py-2"><dt className="text-muted-foreground">Golden key</dt><dd className="mono font-semibold">{data.golden_key}</dd></div>
+        <div className="flex justify-between gap-3 px-3 py-2"><dt className="text-muted-foreground">Версия записи</dt><dd className="mono">{data.version}</dd></div>
+        <div className="flex justify-between gap-3 px-3 py-2"><dt className="text-muted-foreground">Версия метамодели</dt><dd className="mono">{data.entity_version}</dd></div>
+      </dl>
+    </div>
+  }
+  const data = outcome.data
+  return <div className="space-y-4">
+    <SuccessAlert>Запись деактивирована</SuccessAlert>
+    <dl className="divide-y rounded-md border bg-white text-sm">
+      <div className="flex justify-between gap-3 px-3 py-2"><dt className="text-muted-foreground">Golden key</dt><dd className="mono font-semibold">{data.golden_key}</dd></div>
+      <div className="flex justify-between gap-3 px-3 py-2"><dt className="text-muted-foreground">Статус</dt><dd><Badge variant={data.status === 'active' ? 'success' : 'destructive'}>{data.status}</Badge></dd></div>
+      <div className="flex justify-between gap-3 px-3 py-2"><dt className="text-muted-foreground">Версия записи</dt><dd className="mono">{data.version}</dd></div>
+    </dl>
+  </div>
+}
+
+const operations = [
+  { value: 'create', label: 'Создание', icon: FilePlus2 },
+  { value: 'update', label: 'Изменение', icon: PencilLine },
+  { value: 'deactivate', label: 'Деактивация', icon: Archive },
+] as const
+
+export function CreateRequestPage() {
+  const queryClient = useQueryClient()
+  const entities = useQuery({ queryKey: ['entities'], queryFn: api.entities })
+  const sharedTypesQuery = useQuery({ queryKey: ['shared-types'], queryFn: api.sharedTypes })
+  const enumTypesQuery = useQuery({ queryKey: ['enum-types'], queryFn: api.enumTypes })
+  const activeEntities = (entities.data ?? []).filter(item => item.status !== 'archived')
+  const sharedTypes = sharedTypesQuery.data ?? []
+  const enumTypes = enumTypesQuery.data ?? []
+
+  const [operation, setOperation] = useState<Operation>('create')
+  const [mode, setMode] = useState<Mode>('form')
+  const [entity, setEntity] = useState('')
+  const [sourceSystem, setSourceSystem] = useState('ui')
+  const [requestId, setRequestId] = useState(`ui-${Date.now()}`)
+  const [formValues, setFormValues] = useState<Record<string, unknown>>({})
+  const [attributes, setAttributes] = useState(DEFAULT_ATTRIBUTES)
+  const [keyInput, setKeyInput] = useState('')
+  const [target, setTarget] = useState<{ entity: string; key: string } | null>(null)
+  const [edit, setEdit] = useState({ correlationId: `ui-${Date.now()}`, author: 'steward', reason: '', validFrom: '' })
+  const [formError, setFormError] = useState('')
+  const [errorStatus, setErrorStatus] = useState<number | null>(null)
+  const [outcome, setOutcome] = useState<Outcome | null>(null)
+  const initializedSnapshot = useRef('')
+
+  const description = useQuery({ queryKey: ['entity', entity], queryFn: () => api.entity(entity), enabled: Boolean(entity) })
+  const fields = (description.data?.published?.attributes ?? []).map(toField)
+  const recordQuery = useQuery({
+    queryKey: ['request-record', target?.entity, target?.key],
+    queryFn: () => api.record(target!.entity, target!.key),
+    enabled: Boolean(target),
+  })
+  const loaded = recordQuery.data
+  const masked = loaded ? maskedPaths(loaded.attributes) : []
+
+  useEffect(() => {
+    if (activeEntities.length) {
+      setEntity(value => activeEntities.some(item => item.code === value) ? value : activeEntities[0].code)
+    }
+  }, [activeEntities])
+
+  useEffect(() => {
+    if (operation !== 'update' || !target || !loaded) return
+    const signature = `${target.entity}/${target.key}/${loaded.version}`
+    if (initializedSnapshot.current === signature) return
+    initializedSnapshot.current = signature
+    const safe = stripMaskedValues(loaded.attributes)
+    const values = safe && typeof safe === 'object' && !Array.isArray(safe)
+      ? safe as Record<string, unknown> : {}
+    setFormValues(values)
+    setAttributes(JSON.stringify(values, null, 2))
+  }, [operation, target, loaded])
+
+  function clearFeedback() {
+    setFormError('')
+    setErrorStatus(null)
+    setOutcome(null)
+  }
+
+  function resetEditor() {
+    setMode('form')
+    setFormValues({})
+    setAttributes(DEFAULT_ATTRIBUTES)
+    clearFeedback()
+  }
+
+  function showError(error: unknown) {
+    setFormError(errorText(error))
+    setErrorStatus(error instanceof ApiError ? error.status : null)
+    setOutcome(null)
+  }
+
+  function selectEntity(next: string) {
+    setEntity(next)
+    setTarget(null)
+    setKeyInput('')
+    initializedSnapshot.current = ''
+    resetEditor()
+  }
+
+  function switchOperation(next: Operation) {
+    if (next === operation) return
+    setOperation(next)
+    setTarget(null)
+    setKeyInput('')
+    initializedSnapshot.current = ''
+    resetEditor()
+    setEdit(value => ({ ...value, correlationId: `ui-${Date.now()}`, reason: '', validFrom: '' }))
+  }
+
+  function loadTarget() {
+    clearFeedback()
+    if (!entity) return showError(new Error('Выберите сущность'))
+    if (!keyInput.trim()) return showError(new Error('Укажите golden key'))
+    initializedSnapshot.current = ''
+    setTarget({ entity, key: keyInput.trim() })
+  }
+
+  function invalidate() {
+    void queryClient.invalidateQueries({ queryKey: ['records'] })
+    void queryClient.invalidateQueries({ queryKey: ['record-current'] })
+    void queryClient.invalidateQueries({ queryKey: ['record-timeline'] })
+    void queryClient.invalidateQueries({ queryKey: ['record-as-of'] })
+    void queryClient.invalidateQueries({ queryKey: ['request-record', target?.entity, target?.key] })
+    void queryClient.invalidateQueries({ queryKey: ['outbox'] })
+  }
+
+  const create = useMutation({
+    mutationFn: api.createRequest,
+    onSuccess: data => { setOutcome({ kind: 'create', data }); setFormError(''); setErrorStatus(null) },
+    onError: showError,
+  })
+  const update = useMutation({
+    mutationFn: (body: Parameters<typeof api.updateRecord>[2]) => api.updateRecord(target!.entity, target!.key, body),
+    onSuccess: data => {
+      setOutcome({ kind: 'update', data }); setFormError(''); setErrorStatus(null)
+      setEdit(value => ({ ...value, correlationId: `ui-${Date.now()}`, reason: '', validFrom: '' }))
+      invalidate()
+    },
+    onError: showError,
+  })
+  const deactivate = useMutation({
+    mutationFn: (body: Parameters<typeof api.deactivateRecord>[2]) => api.deactivateRecord(target!.entity, target!.key, body),
+    onSuccess: data => {
+      setOutcome({ kind: 'deactivate', data }); setFormError(''); setErrorStatus(null)
+      setEdit(value => ({ ...value, correlationId: `ui-${Date.now()}`, reason: '' }))
+      invalidate()
+    },
+    onError: showError,
+  })
 
   function switchMode(next: Mode) {
     if (next === mode) return
-    setFormError(''); setResult(null)
+    setFormError(''); setErrorStatus(null); setOutcome(null)
     if (next === 'form') {
       try {
         const parsed: unknown = JSON.parse(attributes)
@@ -418,84 +581,206 @@ export function CreateRequestPage() {
         setFormError('Текущий JSON некорректен — форма открыта пустой')
       }
     } else {
-      setAttributes(JSON.stringify(buildAttributes(fields, formValues, sharedTypes.data ?? []), null, 2))
+      setAttributes(JSON.stringify(buildAttributes(fields, formValues, sharedTypes), null, 2))
     }
     setMode(next)
   }
 
-  function submit(event: FormEvent) {
-    event.preventDefault(); setFormError(''); setResult(null)
-    if (!form.sourceSystem.trim() || !form.requestId.trim() || !form.entity) return setFormError('Заполните source system, request ID и сущность')
+  function submitCreate() {
+    clearFeedback()
+    if (!sourceSystem.trim() || !requestId.trim() || !entity) return showError(new Error('Заполните source system, request ID и сущность'))
     let parsed: Record<string, unknown>
     if (mode === 'form') {
-      if (!fields.length) return setFormError('У сущности нет опубликованных атрибутов — используйте режим JSON или опубликуйте метамодель')
-      const missing = missingRequired(fields, formValues, sharedTypes.data ?? [])
-      if (missing.length) return setFormError(`Заполните обязательные поля: ${missing.join(', ')}`)
-      parsed = buildAttributes(fields, formValues, sharedTypes.data ?? [])
+      if (!fields.length) return showError(new Error('У сущности нет опубликованных атрибутов — используйте режим JSON или опубликуйте метамодель'))
+      const missing = missingRequired(fields, formValues, sharedTypes)
+      if (missing.length) return showError(new Error(`Заполните обязательные поля: ${missing.join(', ')}`))
+      parsed = buildAttributes(fields, formValues, sharedTypes)
       setAttributes(JSON.stringify(parsed, null, 2))
     } else {
       try {
         parsed = JSON.parse(attributes) as Record<string, unknown>
         if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object') throw new Error()
-      } catch { return setFormError('Attributes должен быть корректным JSON-объектом') }
+      } catch { return showError(new Error('Attributes должен быть корректным JSON-объектом')) }
     }
-    create.mutate({ source_system: form.sourceSystem, source_request_id: form.requestId, entity_code: form.entity, attributes: parsed })
+    create.mutate({ source_system: sourceSystem, source_request_id: requestId, entity_code: entity, attributes: parsed })
   }
 
+  function submitUpdate() {
+    clearFeedback()
+    if (!target || !loaded) return showError(new Error('Загрузите запись по golden key'))
+    if (loaded.record_status !== 'active') return showError(new Error(`Обновление доступно только для active; текущий статус — ${loaded.record_status}`))
+    if (!sourceSystem.trim() || !edit.correlationId.trim() || !edit.author.trim()) return showError(new Error('Заполните source system, correlation ID и автора'))
+    let parsed: Record<string, unknown>
+    if (mode === 'form') {
+      if (!fields.length) return showError(new Error('У сущности нет опубликованных атрибутов — используйте режим JSON или опубликуйте метамодель'))
+      const missing = missingRequired(fields, formValues, sharedTypes)
+      if (missing.length) return showError(new Error(`Заполните обязательные поля: ${missing.join(', ')}`))
+      parsed = buildAttributes(fields, formValues, sharedTypes)
+    } else {
+      try {
+        parsed = JSON.parse(attributes) as Record<string, unknown>
+        if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object') throw new Error()
+      } catch { return showError(new Error('Attributes должен быть корректным JSON-объектом')) }
+    }
+    if (containsMask(parsed)) return showError(new Error('Значение *** — это маска чтения. Заполните скрытые поля заново, чтобы не перезаписать данные.'))
+    const validFrom = edit.validFrom ? new Date(edit.validFrom).toISOString() : undefined
+    if (validFrom && dateValue(validFrom) < new Date() && !edit.reason.trim()) return showError(new Error('Для исправления задним числом укажите причину изменения'))
+    update.mutate({
+      expected_version: loaded.version,
+      source_system: sourceSystem,
+      correlation_id: edit.correlationId,
+      author: edit.author,
+      change_reason: edit.reason,
+      valid_from: validFrom,
+      attributes: parsed,
+    })
+  }
+
+  function submitDeactivate() {
+    clearFeedback()
+    if (!target || !loaded) return showError(new Error('Загрузите запись по golden key'))
+    if (loaded.record_status !== 'active') return showError(new Error(`Деактивация доступна только для active; текущий статус — ${loaded.record_status}`))
+    if (!sourceSystem.trim() || !edit.correlationId.trim() || !edit.author.trim() || !edit.reason.trim()) {
+      return showError(new Error('Заполните source system, correlation ID, автора и причину деактивации'))
+    }
+    deactivate.mutate({
+      source_system: sourceSystem,
+      correlation_id: edit.correlationId,
+      author: edit.author,
+      change_reason: edit.reason,
+    })
+  }
+
+  function submit(event: FormEvent) {
+    event.preventDefault()
+    if (operation === 'create') submitCreate()
+    else if (operation === 'update') submitUpdate()
+    else submitDeactivate()
+  }
+
+  const pending = operation === 'create' ? create.isPending : operation === 'update' ? update.isPending : deactivate.isPending
+  const schemaLoading = description.isLoading
+  const submitDisabled = operation === 'create'
+    ? pending || !entity || (mode === 'form' && (schemaLoading || !fields.length))
+    : pending || !target || recordQuery.isLoading || !loaded || loaded.record_status !== 'active'
+      || (operation === 'update' && mode === 'form' && (schemaLoading || !fields.length))
+  const submitLabel = operation === 'create'
+    ? 'Выполнить create-request' : operation === 'update' ? 'Сохранить новую версию' : 'Деактивировать запись'
+  const footerHint = operation === 'create'
+    ? 'Проверка атрибутов и запись в MDM выполняются в одной транзакции.'
+    : operation === 'update'
+      ? `Полный снапшот атрибутов, expected_version = ${loaded?.version ?? '—'}.`
+      : 'Статус изменится на archived; версии и valid-time останутся неизменными.'
+
   return <div className="xl:flex xl:h-screen xl:min-h-[680px] xl:flex-col xl:overflow-hidden">
-    <PageHeader title="Создание записи" description="Запрос на создание с идемпотентностью по source request ID" />
+    <PageHeader title="Запросы" description="API-полигон: создание, изменение и деактивация записей" />
     <div className="grid grid-cols-1 items-start gap-5 p-6 xl:min-h-0 xl:flex-1 xl:grid-cols-[minmax(0,1fr)_360px] xl:items-stretch xl:overflow-hidden">
       <Panel className="flex flex-col overflow-hidden xl:h-full">
         <PanelContent className="min-h-0 flex-1 p-0">
           <form className="flex h-full flex-col" onSubmit={submit}>
+            <div className="border-b bg-slate-50/60 px-4 py-3">
+              <div className="inline-flex rounded-md border bg-white p-0.5 shadow-sm" role="group" aria-label="Операция">
+                {operations.map(({ value, label, icon: Icon }) => <button key={value} type="button" aria-pressed={operation === value}
+                  className={cn('inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium transition-colors',
+                    operation === value ? 'bg-slate-700 text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100')}
+                  onClick={() => switchOperation(value)}><Icon className="h-3.5 w-3.5" />{label}</button>)}
+              </div>
+            </div>
             <div className="min-h-0 flex-1 space-y-4 p-4 xl:flex xl:flex-col xl:overflow-hidden">
               <section className="shrink-0 rounded-lg border bg-white p-4 shadow-sm">
-                <SectionHeading step={1} title="Идентификация запроса" hint="Источник, сущность и ключ идемпотентности" />
-                <div className="mt-3 grid gap-3 md:grid-cols-2">
-                  <div><Label htmlFor="create-source">Source system</Label><Input id="create-source" value={form.sourceSystem} onChange={e => setForm({ ...form, sourceSystem: e.target.value })} /></div>
-                  <div><Label htmlFor="create-entity">Сущность</Label><Select id="create-entity" value={form.entity} onChange={e => selectEntity(e.target.value)}><option value="">Выберите сущность</option>{activeEntities.map(item => <option key={item.code} value={item.code}>{item.code}</option>)}</Select></div>
-                  <div className="md:col-span-2">
-                    <Label htmlFor="create-request-id">Source request ID</Label>
-                    <div className="flex gap-2">
-                      <Input id="create-request-id" className="mono flex-1" value={form.requestId} onChange={e => setForm({ ...form, requestId: e.target.value })} />
-                      <Button type="button" variant="outline" className="shrink-0" onClick={() => { setForm({ ...form, requestId: `ui-${Date.now()}` }); setResult(null) }}>Новый request ID</Button>
+                <SectionHeading step={1}
+                  title={operation === 'create' ? 'Идентификация запроса' : 'Запись и параметры операции'}
+                  hint={operation === 'create' ? 'Источник, сущность и ключ идемпотентности' : 'Загрузите запись по golden key и заполните атрибуты операции'} />
+                {operation === 'create'
+                  ? <div className="mt-3 grid gap-3 md:grid-cols-2">
+                    <div><Label htmlFor="create-source">Source system</Label><Input id="create-source" value={sourceSystem} onChange={e => setSourceSystem(e.target.value)} /></div>
+                    <div><Label htmlFor="create-entity">Сущность</Label><Select id="create-entity" value={entity} onChange={e => selectEntity(e.target.value)}><option value="">Выберите сущность</option>{activeEntities.map(item => <option key={item.code} value={item.code}>{item.code}</option>)}</Select></div>
+                    <div className="md:col-span-2">
+                      <Label htmlFor="create-request-id">Source request ID</Label>
+                      <div className="flex gap-2">
+                        <Input id="create-request-id" className="mono flex-1" value={requestId} onChange={e => setRequestId(e.target.value)} />
+                        <Button type="button" variant="outline" className="shrink-0" onClick={() => { setRequestId(`ui-${Date.now()}`); setOutcome(null) }}>Новый request ID</Button>
+                      </div>
+                      <p className="mt-1 text-[11px] text-muted-foreground">Повторная отправка с этим же ID не создаст дубль.</p>
                     </div>
-                    <p className="mt-1 text-[11px] text-muted-foreground">Повторная отправка с этим же ID не создаст дубль.</p>
                   </div>
-                </div>
+                  : <div className="mt-3 space-y-3">
+                    <div className="grid gap-3 md:grid-cols-2">
+                      <div><Label htmlFor="request-entity">Сущность</Label><Select id="request-entity" value={entity} onChange={e => selectEntity(e.target.value)}><option value="">Выберите сущность</option>{activeEntities.map(item => <option key={item.code} value={item.code}>{item.code}</option>)}</Select></div>
+                      <div>
+                        <Label htmlFor="request-key">Golden key</Label>
+                        <div className="flex gap-2">
+                          <Input id="request-key" className="mono flex-1" value={keyInput} onChange={e => setKeyInput(e.target.value)} placeholder={activeEntities.find(item => item.code === entity) ? `${activeEntities.find(item => item.code === entity)!.key_prefix}-000001` : 'PREFIX-000001'} />
+                          <Button type="button" variant="outline" className="shrink-0" onClick={loadTarget} disabled={recordQuery.isFetching}>Загрузить</Button>
+                        </div>
+                      </div>
+                    </div>
+                    {target && recordQuery.isLoading && <Loading label="Загрузка записи…" />}
+                    {target && recordQuery.error && !recordQuery.isLoading && <ErrorAlert>{errorText(recordQuery.error)}</ErrorAlert>}
+                    {target && loaded && !recordQuery.error && <div className="flex flex-wrap items-center gap-2 rounded-md border bg-slate-50 px-3 py-2 text-xs">
+                      <span className="mono font-semibold">{loaded.golden_key}</span>
+                      <Badge variant={loaded.record_status === 'active' ? 'success' : 'destructive'}>{loaded.record_status}</Badge>
+                      <Badge variant="outline">текущая v{loaded.version}</Badge>
+                      {loaded.record_status !== 'active' && <span className="text-red-700">Операция недоступна для неактивной записи</span>}
+                    </div>}
+                    <div className="grid gap-3 md:grid-cols-2">
+                      <div><Label htmlFor="request-source">Source system</Label><Input id="request-source" value={sourceSystem} onChange={e => setSourceSystem(e.target.value)} /></div>
+                      <div><Label htmlFor="request-correlation">Correlation ID</Label><Input id="request-correlation" className="mono" value={edit.correlationId} onChange={e => setEdit({ ...edit, correlationId: e.target.value })} /></div>
+                      <div><Label htmlFor="request-author">Автор</Label><Input id="request-author" value={edit.author} onChange={e => setEdit({ ...edit, author: e.target.value })} /></div>
+                      {operation === 'update' && <div><Label htmlFor="request-valid-from">valid_from (необязательно)</Label><Input id="request-valid-from" type="datetime-local" value={edit.validFrom} onChange={e => setEdit({ ...edit, validFrom: e.target.value })} /></div>}
+                      <div className="md:col-span-2">
+                        <Label htmlFor="request-reason">{operation === 'update' ? 'Причина изменения' : 'Причина деактивации'}</Label>
+                        <Input id="request-reason" value={edit.reason} onChange={e => setEdit({ ...edit, reason: e.target.value })} placeholder={operation === 'update' ? 'Обязательна для исправления задним числом' : 'Например: дубль контрагента'} />
+                      </div>
+                    </div>
+                  </div>}
               </section>
 
-              <section className="flex flex-col overflow-hidden rounded-lg border bg-white shadow-sm xl:min-h-0 xl:flex-1">
-                <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b bg-slate-50/60 px-4 py-3">
-                  <SectionHeading step={2} title="Атрибуты записи" hint={mode === 'form' ? (fields.length ? `Полей в опубликованной схеме: ${fields.length}` : 'Поля из опубликованной версии метамодели') : 'JSON-объект с атрибутами'} />
-                  <div className="inline-flex rounded-md border bg-white p-0.5 shadow-sm" role="group" aria-label="Режим ввода атрибутов">
-                    {([['form', 'Форма'], ['json', 'JSON']] as const).map(([value, label]) => <button key={value} type="button" aria-pressed={mode === value}
-                      className={cn('rounded px-3 py-1 text-xs font-medium transition-colors',
-                        mode === value ? 'bg-slate-700 text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100')}
-                      onClick={() => switchMode(value)}>{label}</button>)}
+              {operation === 'deactivate'
+                ? <section className="shrink-0 rounded-lg border bg-white p-4 shadow-sm">
+                  <SectionHeading step={2} title="Что произойдёт" hint="Статусная модель записи, ADR-006" />
+                  <ul className="mt-3 space-y-1.5 text-sm text-slate-700">
+                    <li>• Статус записи изменится с active на archived; версии и valid-time не пересоздаются.</li>
+                    <li>• В outbox будет записано событие Deactivated с полным снапшотом текущей версии (ADR-007).</li>
+                    <li>• Архивная запись остаётся доступной для чтения и может быть целью ref.</li>
+                  </ul>
+                </section>
+                : <section className="flex flex-col overflow-hidden rounded-lg border bg-white shadow-sm xl:min-h-0 xl:flex-1">
+                  <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b bg-slate-50/60 px-4 py-3">
+                    <SectionHeading step={2} title="Атрибуты записи" hint={mode === 'form' ? (fields.length ? `Полей в опубликованной схеме: ${fields.length}` : 'Поля из опубликованной версии метамодели') : 'JSON-объект с атрибутами'} />
+                    <div className="inline-flex rounded-md border bg-white p-0.5 shadow-sm" role="group" aria-label="Режим ввода атрибутов">
+                      {([['form', 'Форма'], ['json', 'JSON']] as const).map(([value, label]) => <button key={value} type="button" aria-pressed={mode === value}
+                        className={cn('rounded px-3 py-1 text-xs font-medium transition-colors',
+                          mode === value ? 'bg-slate-700 text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100')}
+                        onClick={() => switchMode(value)}>{label}</button>)}
+                    </div>
                   </div>
-                </div>
-                <div className="max-h-[60vh] min-h-[220px] overflow-y-auto bg-slate-50/40 p-4 xl:min-h-0 xl:max-h-none xl:flex-1">
-                  <p className="mb-3 text-xs text-muted-foreground">
+                  <div className="max-h-[60vh] min-h-[220px] overflow-y-auto bg-slate-50/40 p-4 xl:min-h-0 xl:max-h-none xl:flex-1">
+                    {operation === 'update' && masked.length > 0 && <div className="mb-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                      <strong>Скрыто политикой маскирования:</strong> {masked.join(', ')}. Эти значения не загружены из API — заполните их заново, иначе они не попадут в новую версию.
+                    </div>}
+                    <p className="mb-3 text-xs text-muted-foreground">
+                      {mode === 'json'
+                        ? 'JSON-объект с атрибутами записи; проверка выполняется на бэкенде.'
+                        : 'Поля берутся из опубликованной версии метамодели. * — обязательные, цветом выделены структурные, enum и ref; множественные значения добавляются по одному.'}
+                    </p>
                     {mode === 'json'
-                      ? 'JSON-объект с атрибутами записи; проверка выполняется на бэкенде.'
-                      : 'Поля берутся из опубликованной версии метамодели. * — обязательные, цветом выделены структурные, enum и ref; множественные значения добавляются по одному.'}
-                  </p>
-                  {mode === 'json'
-                    ? <><Label htmlFor="create-attributes" className="sr-only">Attributes JSON</Label><Textarea id="create-attributes" className="min-h-64 bg-white" value={attributes} onChange={e => setAttributes(e.target.value)} /></>
-                    : description.isLoading ? <div className="rounded-lg border border-dashed bg-white p-4"><Loading label="Загрузка атрибутов…" /></div>
-                      : description.error ? <ErrorAlert>{errorText(description.error)}</ErrorAlert>
-                      : !fields.length ? <div className="rounded-lg border border-dashed bg-white px-4 py-8 text-center text-sm text-muted-foreground">У сущности нет опубликованных атрибутов. Опубликуйте метамодель или используйте режим JSON.</div>
-                      : <FormFields fields={fields} values={formValues} onChange={setFormValues}
-                        sharedTypes={sharedTypes.data ?? []} enumTypes={enumTypes.data ?? []} />}
-                </div>
-              </section>
+                      ? <><Label htmlFor="request-attributes" className="sr-only">Attributes JSON</Label><Textarea id="request-attributes" className="min-h-64 bg-white" value={attributes} onChange={e => setAttributes(e.target.value)} /></>
+                      : schemaLoading ? <div className="rounded-lg border border-dashed bg-white p-4"><Loading label="Загрузка атрибутов…" /></div>
+                        : description.error ? <ErrorAlert>{errorText(description.error)}</ErrorAlert>
+                        : !fields.length ? <div className="rounded-lg border border-dashed bg-white px-4 py-8 text-center text-sm text-muted-foreground">У сущности нет опубликованных атрибутов. Опубликуйте метамодель или используйте режим JSON.</div>
+                        : <FormFields fields={fields} values={formValues} onChange={setFormValues}
+                          sharedTypes={sharedTypes} enumTypes={enumTypes} />}
+                  </div>
+                </section>}
 
-              {formError && <div className="shrink-0"><ErrorAlert>{formError}</ErrorAlert></div>}
+              {formError && <div className="shrink-0"><ErrorAlert>{errorStatus === 409 ? <><strong>Конфликт состояния (409).</strong><br /></> : null}{formError}</ErrorAlert></div>}
             </div>
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t bg-slate-50/60 px-4 py-3">
-              <p className="max-w-[380px] text-[11px] text-muted-foreground">Проверка атрибутов и запись в MDM выполняются в одной транзакции.</p>
-              <Button type="submit" className="min-w-[220px]" disabled={create.isPending || (mode === 'form' && (description.isLoading || !fields.length))}>{create.isPending ? 'Выполнение…' : 'Выполнить create-request'}</Button>
+              <p className="max-w-[380px] text-[11px] text-muted-foreground">{footerHint}</p>
+              <Button type="submit" variant={operation === 'deactivate' ? 'destructive' : 'default'} className="min-w-[220px]" disabled={submitDisabled}>
+                {pending ? 'Выполнение…' : submitLabel}
+              </Button>
             </div>
           </form>
         </PanelContent>
@@ -504,19 +789,18 @@ export function CreateRequestPage() {
       <Panel className="self-start xl:sticky xl:top-5">
         <PanelHeader><PanelTitle>Результат</PanelTitle><PanelDescription>Ответ MDM без промежуточных преобразований.</PanelDescription></PanelHeader>
         <PanelContent>
-          {!result
+          {!outcome
             ? <div className="rounded-lg border border-dashed bg-slate-50/60 px-4 py-10 text-center">
               <div className="text-sm font-medium text-slate-700">Запрос ещё не выполнен</div>
-              <p className="mt-1 text-xs text-muted-foreground">Здесь появится результат: OK_NEW, OK_EXISTING или ошибки валидации.</p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {operation === 'create'
+                  ? 'Здесь появится результат: OK_NEW, OK_EXISTING или ошибки валидации.'
+                  : operation === 'update'
+                    ? 'Здесь появится номер созданной версии и версия метамодели.'
+                    : 'Здесь появится новый статус записи и текущая версия.'}
+              </p>
             </div>
-            : <div className="space-y-4">
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-medium text-slate-500">Статус</span>
-                <Badge variant={resultStyles[result.result]} className="px-3 py-1.5 text-sm">{result.result}</Badge>
-              </div>
-              {result.golden_key && <div><div className="form-label">Golden key</div><div className="rounded-md border bg-slate-50 p-3 font-mono text-lg font-semibold">{result.golden_key}</div></div>}
-              {result.errors && result.errors.length > 0 && <div><div className="form-label">Ошибки валидации</div><ul className="space-y-2 rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{result.errors.map((error, index) => <li key={index}>• {error}</li>)}</ul></div>}
-            </div>}
+            : <OutcomeView outcome={outcome} />}
         </PanelContent>
       </Panel>
     </div>

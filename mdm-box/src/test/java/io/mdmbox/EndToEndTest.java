@@ -52,6 +52,7 @@ import io.mdmbox.records.api.RecordController;
 import io.mdmbox.records.service.AttributeMasker;
 import io.mdmbox.records.service.CreateRequestService;
 import io.mdmbox.records.service.CsvImportService;
+import io.mdmbox.records.service.DeactivationService;
 import io.mdmbox.records.service.RecordActivationService;
 import io.mdmbox.records.service.CreateRequestService.CreateRequest;
 import io.mdmbox.records.service.RecordValidator;
@@ -72,6 +73,7 @@ class EndToEndTest {
     private CreateRequestService createRequestService;
     private CsvImportService csvImportService;
     private UpdateRecordService updateRecordService;
+    private DeactivationService deactivationService;
     private RecordActivationService activationService;
     private RecordValidator validator;
     private OutboxController outboxController;
@@ -107,10 +109,11 @@ class EndToEndTest {
         csvImportService = new CsvImportService(mapper, createRequestService, metamodelRepo,
                 transactions.getTransactionManager(), 2);
         updateRecordService = new UpdateRecordService(mapper, metamodelRepo, records, outbox, validator);
+        deactivationService = new DeactivationService(mapper, metamodelRepo, records, outbox);
         activationService = new RecordActivationService(
                 mapper, records, outbox, transactions.getTransactionManager());
         recordController = new RecordController(
-                createRequestService, updateRecordService, records, metamodelRepo,
+                createRequestService, updateRecordService, deactivationService, records, metamodelRepo,
                 new AttributeMasker(mapper), mapper);
 
         // Сущность legal_entity: ИНН — match key + unique + regex
@@ -734,6 +737,40 @@ class EndToEndTest {
                 Integer.class, record.id()));
         assertEquals(1, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM outbox_event WHERE event_type = 'Updated'", Integer.class));
+
+        // 11. Деактивация: статус archived, новых версий нет, событие Deactivated
+        var deactivated = transactions.execute(status -> deactivationService.handle(
+                "legal_entity", "LE-000001",
+                new DeactivationService.DeactivateRequest(
+                        "erp", "deactivate-1", "steward", "дубль контрагента")));
+        assertEquals("LE-000001", deactivated.golden_key());
+        assertEquals("archived", deactivated.status());
+        assertEquals(2, deactivated.version());
+
+        record = records.findByGoldenKey(1L, "LE-000001").orElseThrow();
+        assertEquals("archived", record.status());
+        assertEquals(2, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM record_version WHERE record_id = ? AND entity_id = 1",
+                Integer.class, record.id()));
+
+        var deactivateEnvelope = jdbc.queryForMap(
+                "SELECT * FROM outbox_event WHERE event_type = 'Deactivated'");
+        assertEquals("legal_entity", deactivateEnvelope.get("entity_type"));
+        assertEquals("LE-000001", deactivateEnvelope.get("entity_key"));
+        assertEquals("erp", deactivateEnvelope.get("source_system"));
+        assertEquals("deactivate-1", deactivateEnvelope.get("correlation_id"));
+        JsonNode deactivatedPayload = assertOutboxSnapshot("Deactivated", 2, "archived");
+        assertTrue(deactivatedPayload.get("attributes").toString().contains("ООО Ромашка Новая"));
+
+        // 12. Повторная деактивация — 409, новых событий нет
+        var alreadyArchived = assertThrows(ApiException.Conflict.class, () ->
+                transactions.executeWithoutResult(status -> deactivationService.handle(
+                        "legal_entity", "LE-000001",
+                        new DeactivationService.DeactivateRequest(
+                                "erp", "deactivate-2", "steward", "повтор"))));
+        assertTrue(alreadyArchived.getMessage().contains("archived"));
+        assertEquals(1, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM outbox_event WHERE event_type = 'Deactivated'", Integer.class));
     }
 
     @Test
@@ -1354,6 +1391,11 @@ class EndToEndTest {
     }
 
     private JsonNode assertOutboxSnapshot(String eventType, int expectedVersion) throws Exception {
+        return assertOutboxSnapshot(eventType, expectedVersion, "active");
+    }
+
+    private JsonNode assertOutboxSnapshot(String eventType, int expectedVersion,
+                                          String expectedRecordStatus) throws Exception {
         String json = jdbc.queryForObject(
                 "SELECT payload::text FROM outbox_event WHERE event_type = ?",
                 String.class, eventType);
@@ -1365,7 +1407,7 @@ class EndToEndTest {
         assertEquals("LE-000001", payload.get("golden_key").asText());
         assertEquals(expectedVersion, payload.get("version").asInt());
         assertEquals(1, payload.get("entity_version").asInt());
-        assertEquals("active", payload.get("record_status").asText());
+        assertEquals(expectedRecordStatus, payload.get("record_status").asText());
         assertTrue(payload.get("attributes").isObject());
         assertFalse(payload.get("valid_from").asText().isBlank());
         assertFalse(payload.get("valid_to").asText().isBlank());

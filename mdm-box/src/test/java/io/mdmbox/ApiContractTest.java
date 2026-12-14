@@ -36,6 +36,8 @@ import io.mdmbox.records.api.RecordController;
 import io.mdmbox.records.service.AttributeMasker;
 import io.mdmbox.records.service.CreateRequestService;
 import io.mdmbox.records.service.CreateRequestService.CreateResponse;
+import io.mdmbox.records.service.DeactivationService;
+import io.mdmbox.records.service.DeactivationService.DeactivateResponse;
 import io.mdmbox.records.service.UpdateRecordService;
 import io.mdmbox.records.store.RecordRepository;
 
@@ -43,6 +45,7 @@ class ApiContractTest {
 
     private CreateRequestService createRequests;
     private UpdateRecordService updateRecords;
+    private DeactivationService deactivations;
     private MetamodelRepository metamodelRepository;
     private MetamodelService metamodelService;
     private MockMvc recordsMvc;
@@ -52,13 +55,14 @@ class ApiContractTest {
     void setUp() {
         createRequests = mock(CreateRequestService.class);
         updateRecords = mock(UpdateRecordService.class);
+        deactivations = mock(DeactivationService.class);
         metamodelRepository = mock(MetamodelRepository.class);
         metamodelService = mock(MetamodelService.class);
         ObjectMapper mapper = new ObjectMapper()
                 .setPropertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE);
         var converter = new MappingJackson2HttpMessageConverter(mapper);
         recordsMvc = MockMvcBuilders.standaloneSetup(new RecordController(
-                createRequests, updateRecords, mock(RecordRepository.class),
+                createRequests, updateRecords, deactivations, mock(RecordRepository.class),
                 metamodelRepository, new AttributeMasker(mapper), mapper)).setMessageConverters(converter).build();
         metamodelMvc = MockMvcBuilders.standaloneSetup(
                 new MetamodelController(metamodelService, mapper)).setMessageConverters(converter).build();
@@ -76,6 +80,26 @@ class ApiContractTest {
         recordsMvc.perform(request).andExpect(status().isCreated());
         recordsMvc.perform(request).andExpect(status().isOk());
         recordsMvc.perform(request).andExpect(status().isUnprocessableEntity());
+    }
+
+    @Test
+    void deactivateReturnsSnakeCaseResultAndConflictIs409() throws Exception {
+        when(deactivations.handle(eq("legal_entity"), eq("LE-000001"), any()))
+                .thenReturn(new DeactivateResponse("LE-000001", "archived", 2));
+
+        recordsMvc.perform(post("/api/records/legal_entity/LE-000001/deactivate")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"author\":\"steward\",\"change_reason\":\"дубль\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.golden_key").value("LE-000001"))
+                .andExpect(jsonPath("$.status").value("archived"))
+                .andExpect(jsonPath("$.version").value(2));
+
+        doThrow(ApiException.conflict("запись уже archived: LE-000001"))
+                .when(deactivations).handle(eq("legal_entity"), eq("LE-000001"), any());
+        recordsMvc.perform(post("/api/records/legal_entity/LE-000001/deactivate")
+                        .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isConflict());
     }
 
     @Test
