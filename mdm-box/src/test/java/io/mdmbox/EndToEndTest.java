@@ -52,6 +52,9 @@ import io.mdmbox.records.api.RecordController;
 import io.mdmbox.records.service.AttributeMasker;
 import io.mdmbox.records.service.CreateRequestService;
 import io.mdmbox.records.service.CsvImportService;
+import io.mdmbox.records.service.CsvUpdateService;
+import io.mdmbox.records.service.CsvDeactivationService;
+import io.mdmbox.records.service.RecordExportService;
 import io.mdmbox.records.service.DeactivationService;
 import io.mdmbox.records.service.RecordActivationService;
 import io.mdmbox.records.service.CreateRequestService.CreateRequest;
@@ -72,6 +75,9 @@ class EndToEndTest {
     private ContentPackService contentPackService;
     private CreateRequestService createRequestService;
     private CsvImportService csvImportService;
+    private CsvUpdateService csvUpdateService;
+    private CsvDeactivationService csvDeactivationService;
+    private RecordExportService recordExportService;
     private UpdateRecordService updateRecordService;
     private DeactivationService deactivationService;
     private RecordActivationService activationService;
@@ -109,6 +115,12 @@ class EndToEndTest {
         csvImportService = new CsvImportService(mapper, createRequestService, metamodelRepo,
                 transactions.getTransactionManager(), 2);
         updateRecordService = new UpdateRecordService(mapper, metamodelRepo, records, outbox, validator);
+        csvUpdateService = new CsvUpdateService(mapper, jdbc, metamodelRepo, records,
+                updateRecordService, transactions.getTransactionManager());
+        csvDeactivationService = new CsvDeactivationService(mapper, jdbc, metamodelRepo, records,
+                deactivationService, transactions.getTransactionManager());
+        recordExportService = new RecordExportService(mapper, metamodelRepo, records,
+                new AttributeMasker(mapper), 1000);
         deactivationService = new DeactivationService(mapper, metamodelRepo, records, outbox);
         activationService = new RecordActivationService(
                 mapper, records, outbox, transactions.getTransactionManager());
@@ -1061,6 +1073,209 @@ class EndToEndTest {
         assertEquals(3, jdbc.queryForObject("SELECT COUNT(*) FROM create_request_log", Integer.class));
         assertEquals(1, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM outbox_event WHERE event_type = 'Created'", Integer.class));
+    }
+
+    @Test
+    void csvImportParsesMultipleAttributesFromJsonArrays() throws Exception {
+        metamodelService.createEntity("multi_csv", "Множественные атрибуты", "flat", "MC");
+        metamodelService.addAttribute("multi_csv", new AttributeSpec(
+                "name", "Имя", "string", true, false, false, false, false,
+                null, null, null, null, null));
+        metamodelService.addAttribute("multi_csv", new AttributeSpec(
+                "tags", "Теги", "string", false, false, false, false, true,
+                null, null, null, null, null));
+        metamodelService.addAttribute("multi_csv", new AttributeSpec(
+                "amounts", "Суммы", "decimal", false, false, false, false, true,
+                null, null, null, null, null));
+        metamodelService.addAttribute("multi_csv", new AttributeSpec(
+                "dates", "Даты", "date", false, false, false, false, true,
+                null, null, null, null, null));
+        metamodelService.addAttribute("multi_csv", new AttributeSpec(
+                "kinds", "Типы", "enum", false, false, false, false, true,
+                null, "[\"a\",\"b\"]", null, null, null));
+        metamodelService.publish("multi_csv");
+
+        String csv = """
+                name,tags,amounts,dates,kinds
+                Row,"[""x"",""y""]","[1.5,2.5]","[""2026-01-01"",""2026-02-01""]","[""a"",""b""]"
+                Broken,x|y,1.5,2026-01-01,a
+                """;
+        MockMultipartFile file = new MockMultipartFile(
+                "file", "multi.csv", "text/csv", csv.getBytes(StandardCharsets.UTF_8));
+
+        var report = csvImportService.importCsv(file, "erp", "multi_csv");
+
+        assertEquals(2, report.total());
+        assertEquals(1, report.succeeded());
+        assertEquals(1, report.rejected());
+        assertEquals("OK_NEW", report.rows().get(0).result());
+        assertEquals("REJECTED", report.rows().get(1).result());
+        assertTrue(report.rows().get(1).errors().contains(
+                "атрибут tags: значение должно быть JSON-массивом"));
+
+        Long entityId = jdbc.queryForObject("SELECT id FROM entity WHERE code = 'multi_csv'", Long.class);
+        var record = records.findByGoldenKey(entityId, "MC-000001").orElseThrow();
+        JsonNode stored = mapper.readTree(records.findCurrentVersion(record).orElseThrow().value());
+        assertEquals(2, stored.get("tags").size());
+        assertEquals("y", stored.get("tags").get(1).asText());
+        assertEquals(2, stored.get("amounts").size());
+        assertEquals("2026-02-01", stored.get("dates").get(1).asText());
+        assertEquals("b", stored.get("kinds").get(1).asText());
+    }
+
+    @Test
+    void csvUpdateMergesColumnsAndIsIdempotent() throws Exception {
+        createRequestService.handle(new CreateRequest(
+                "erp", "seed-1", "legal_entity",
+                Map.of("inn", "7707083893", "name_full", "ООО Ромашка")));
+        createRequestService.handle(new CreateRequest(
+                "erp", "seed-2", "legal_entity",
+                Map.of("inn", "7801000005", "name_full", "АО Северный ветер")));
+
+        String csv = """
+                golden_key,name_full
+                LE-000001,ООО Ромашка Новая
+                LE-000002,АО Северный ветер Новый
+                LE-999999,Нет такой записи
+                """;
+        MockMultipartFile file = new MockMultipartFile(
+                "file", "updates.csv", "text/csv", csv.getBytes(StandardCharsets.UTF_8));
+
+        var report = csvUpdateService.importCsv(
+                file, "erp", "legal_entity", "steward", "массовая правка наименований");
+
+        assertEquals(3, report.total());
+        assertEquals(2, report.succeeded());
+        assertEquals(1, report.rejected());
+        assertEquals(0, report.failed());
+        assertEquals("OK_UPDATED", report.rows().get(0).result());
+        assertEquals(2, report.rows().get(0).version());
+        assertEquals("REJECTED", report.rows().get(2).result());
+
+        var first = records.findByGoldenKey(1L, "LE-000001").orElseThrow();
+        JsonNode merged = mapper.readTree(records.findCurrentVersion(first).orElseThrow().value());
+        assertEquals(2, records.findCurrentVersion(first).orElseThrow().version());
+        assertEquals("ООО Ромашка Новая", merged.get("name_full").asText());
+        assertEquals("7707083893", merged.get("inn").asText());
+        assertEquals(2, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM outbox_event WHERE event_type = 'Updated'", Integer.class));
+
+        var repeated = csvUpdateService.importCsv(
+                file, "erp", "legal_entity", "steward", "массовая правка наименований");
+        assertEquals("OK_EXISTING", repeated.rows().get(0).result());
+        assertEquals(2, repeated.succeeded());
+        assertEquals(1, repeated.rejected());
+        assertEquals(2, records.findCurrentVersion(
+                records.findByGoldenKey(1L, "LE-000001").orElseThrow()).orElseThrow().version());
+        assertEquals(2, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM outbox_event WHERE event_type = 'Updated'", Integer.class));
+        assertEquals(3, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM record_change_request_log", Integer.class));
+    }
+
+    @Test
+    void csvDeactivationArchivesAndIsIdempotent() {
+        createRequestService.handle(new CreateRequest(
+                "erp", "seed-1", "legal_entity",
+                Map.of("inn", "7707083893", "name_full", "ООО Ромашка")));
+        createRequestService.handle(new CreateRequest(
+                "erp", "seed-2", "legal_entity",
+                Map.of("inn", "7801000005", "name_full", "АО Северный ветер")));
+
+        String csv = """
+                golden_key
+                LE-000001
+                LE-000002
+                LE-999999
+                """;
+        MockMultipartFile file = new MockMultipartFile(
+                "file", "deactivations.csv", "text/csv", csv.getBytes(StandardCharsets.UTF_8));
+
+        var report = csvDeactivationService.importCsv(
+                file, "erp", "legal_entity", "steward", "закрытие контрагентов");
+
+        assertEquals(3, report.total());
+        assertEquals(2, report.succeeded());
+        assertEquals(1, report.rejected());
+        assertEquals(0, report.failed());
+        assertEquals("OK_ARCHIVED", report.rows().get(0).result());
+        assertEquals("REJECTED", report.rows().get(2).result());
+        assertEquals("archived", records.findByGoldenKey(1L, "LE-000001").orElseThrow().status());
+        assertEquals(2, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM outbox_event WHERE event_type = 'Deactivated'", Integer.class));
+        assertEquals(1, records.findCurrentVersion(
+                records.findByGoldenKey(1L, "LE-000001").orElseThrow()).orElseThrow().version());
+
+        var repeated = csvDeactivationService.importCsv(
+                file, "erp", "legal_entity", "steward", "закрытие контрагентов");
+        assertEquals("OK_EXISTING", repeated.rows().get(0).result());
+        assertEquals(2, repeated.succeeded());
+        assertEquals(1, repeated.rejected());
+        assertEquals(2, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM outbox_event WHERE event_type = 'Deactivated'", Integer.class));
+        assertEquals(3, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM record_change_request_log", Integer.class));
+    }
+
+    @Test
+    void exportsCurrentRecordsAndVersionsAsCsv() {
+        createRequestService.handle(new CreateRequest(
+                "erp", "seed-1", "legal_entity",
+                Map.of("inn", "7707083893", "name_full", "ООО Ромашка")));
+        createRequestService.handle(new CreateRequest(
+                "erp", "seed-2", "legal_entity",
+                Map.of("inn", "7801000005", "name_full", "АО Северный ветер")));
+        transactions.executeWithoutResult(status -> updateRecordService.handle(
+                "legal_entity", "LE-000001",
+                new UpdateRequest(1, "erp", "update-1", "steward", "уточнение", null,
+                        Map.of("inn", "7707083893", "name_full", "ООО Ромашка Новая"))));
+
+        var current = recordExportService.export("legal_entity",
+                new RecordExportService.ExportRequest(null, null, "current"));
+        String currentCsv = new String(current.content(), StandardCharsets.UTF_8)
+                .replace("\uFEFF", "");
+        String[] currentLines = currentCsv.split("\n");
+        assertEquals(3, currentLines.length);
+        assertTrue(current.filename().matches("legal_entity_current_\\d{8}_\\d{6}\\.csv"));
+        assertEquals("golden_key,record_status,version,entity_version,valid_from,inn,name_full",
+                currentLines[0]);
+        assertTrue(currentLines[1].startsWith("LE-000001,active,2,"));
+        assertTrue(currentLines[2].startsWith("LE-000002,active,1,"));
+        assertEquals(2, current.rows());
+
+        var versions = recordExportService.export("legal_entity",
+                new RecordExportService.ExportRequest(null, null, "versions"));
+        String versionsCsv = new String(versions.content(), StandardCharsets.UTF_8)
+                .replace("\uFEFF", "");
+        String[] versionLines = versionsCsv.split("\n");
+        assertEquals(4, versionLines.length);
+        assertEquals("golden_key,record_status,version,entity_version,valid_from,valid_to,"
+                + "author,change_reason,created_at,inn,name_full", versionLines[0]);
+        assertTrue(versionLines[1].startsWith("LE-000001,active,1,"));
+        assertTrue(versionLines[2].startsWith("LE-000001,active,2,"));
+
+        var selected = recordExportService.export("legal_entity",
+                new RecordExportService.ExportRequest("active", List.of("LE-000002"), "current"));
+        assertEquals(1, selected.rows());
+        assertThrows(ApiException.class, () -> recordExportService.export("legal_entity",
+                new RecordExportService.ExportRequest(null, List.of("LE-999999"), "current")));
+    }
+
+    @Test
+    void exportMasksPersonalAttributes() {
+        metamodelService.createEntity("export_secret", "Секрет", "flat", "ES");
+        metamodelService.addAttribute("export_secret", new AttributeSpec(
+                "secret", "Секрет", "string", true, false, false, true, false,
+                null, null, null, null, null, "full", null));
+        metamodelService.publish("export_secret");
+        createRequestService.handle(new CreateRequest(
+                "erp", "secret-1", "export_secret", Map.of("secret", "top-secret")));
+
+        var file = recordExportService.export("export_secret",
+                new RecordExportService.ExportRequest(null, null, "current"));
+        String csv = new String(file.content(), StandardCharsets.UTF_8);
+        assertTrue(csv.contains("***"));
+        assertFalse(csv.contains("top-secret"));
     }
 
     @Test

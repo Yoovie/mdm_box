@@ -148,6 +148,61 @@ curl -X POST localhost:8080/api/records/import/csv \
 Импорт выполняется чанками по `mdm.import.csv.chunk-size` строк (по умолчанию 500)
 и возвращает построчный отчёт `OK_NEW / OK_EXISTING / REJECTED / ERROR`.
 
+Готовые примеры для всех сущностей контент-пака — в `examples/csv/`:
+`legal_entity.csv`, `person.csv`, `product.csv`, `outlet.csv`, `client.csv`,
+`contract.csv` (10–20 строк каждый). В `examples/csv/README.md` описан порядок
+импорта, зависимости по `ref` и правила формата.
+
+Множественные атрибуты (`multiple: true`) передаются одной ячейкой с JSON-массивом:
+`"[""a"",""b""]"` для строк/enum/дат, `"[1,2.5]"` для чисел,
+`"[{""kind"":""work"",""number"":""+74951234567""}]"` для composed.
+Пустая ячейка означает «атрибут не передан», `[]` — пустой список.
+
+Массовое обновление существующих записей — отдельный режим
+`POST /api/records/import/csv/updates` (multipart: `source_system`,
+`entity_code`, `author`, `change_reason`, `file`). В заголовке обязательна колонка
+`golden_key`; меняются только колонки из файла, остальные атрибуты берутся из
+текущей версии. Каждая строка — отдельная транзакция и новая версия с событием
+`Updated` (полный снапшот). Повтор запроса идемпотентен через
+`record_change_request_log`: та же пара `source_system` + `файл:строка` возвращает
+`OK_EXISTING` и не создаёт вторую версию. Результаты строк:
+`OK_UPDATED / OK_EXISTING / REJECTED / ERROR`; архивные записи, отсутствующий
+golden key, запланированная версия и ошибки валидации отклоняются построчно.
+Пример — `examples/csv/legal_entity_updates.csv`.
+
+Массовая архивация — `POST /api/records/import/csv/deactivations` с теми же
+полями. Колонка `golden_key` обязательна, остальные колонки игнорируются.
+Запись переводится `active → archived` без новой версии, в outbox пишется
+`Deactivated` с полным снапшотом. Уже архивные записи, `merged_away`,
+отсутствующий golden key и запланированная будущая версия отклоняются
+построчно. Повтор файла идемпотентен тем же журналом; результаты строк:
+`OK_ARCHIVED / OK_EXISTING / REJECTED / ERROR`.
+Пример — `examples/csv/legal_entity_deactivations.csv`.
+
+Экспорт в CSV — `POST /api/records/export/{entity}` с JSON-телом:
+
+```bash
+curl -X POST localhost:8080/api/records/export/legal_entity \
+  -H 'Content-Type: application/json' \
+  -d '{"status":"active","golden_keys":["LE-000001","LE-000002"],"mode":"versions"}' \
+  -o legal_entity_versions.csv
+```
+
+- `mode`: `current` (по умолчанию) — одна строка на текущую версию записи;
+  `versions` — одна строка на каждую версию с `valid_to`, автором, причиной
+  изменения и `created_at`.
+- `status`: `active`, `archived`, `merged_away`; пусто — все.
+- `golden_keys`: необязательный список (можно строкой через запятую); если
+  заполнен, выгружаются только эти записи. Неизвестный ключ — 404, лимит 1000.
+- Колонки: `golden_key, record_status, version, entity_version, valid_from`
+  (+ `valid_to, author, change_reason, created_at` для версий) и атрибуты
+  записи; атрибуты с маскированием выгружаются как `***`.
+- Ответ — `text/csv` в UTF-8 с BOM, `Content-Disposition: attachment` и
+  `X-Export-Rows` с числом строк. Имя файла —
+  `{entity}_{mode}_{yyyyMMdd_HHmmss}.csv`, например
+  `legal_entity_current_20261214_161022.csv`. Общий лимит `mdm.export.max-rows`
+  (по умолчанию 10000); при превышении — 422.
+
 4. **Обновляем запись** полным снапшотом атрибутов (версия n+1, ADR-006):
 
 ```bash

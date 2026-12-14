@@ -29,6 +29,9 @@ public class RecordRepository {
     public record VersionHistoryRow(int version, long entityVersionId, String validFrom, String validTo,
                                     String author, String changeReason, String value) {}
 
+    public record ExportVersionRow(int version, long entityVersionId, String validFrom, String validTo,
+                                   String author, String changeReason, String createdAt, String value) {}
+
     public record ActivationRow(long id, long entityId, long recordId, String entityCode,
                                 String goldenKey, int version, int entityVersion, String value,
                                 String recordStatus, String validFrom, String validTo,
@@ -216,6 +219,23 @@ public class RecordRepository {
                         rs.getInt("version"), rs.getLong("entity_version_id"),
                         rs.getString("valid_from"), rs.getString("valid_to"),
                         rs.getString("author"), rs.getString("change_reason"), rs.getString("value")),
+                entityId, recordId);
+    }
+
+    public List<ExportVersionRow> findVersionHistoryForExport(long entityId, long recordId) {
+        return jdbc.query(
+                """
+                SELECT version, entity_version_id, valid_from, valid_to, author, change_reason,
+                       created_at, value
+                FROM record_version
+                WHERE entity_id = ? AND record_id = ?
+                ORDER BY version ASC
+                """,
+                (rs, n) -> new ExportVersionRow(
+                        rs.getInt("version"), rs.getLong("entity_version_id"),
+                        rs.getString("valid_from"), rs.getString("valid_to"),
+                        rs.getString("author"), rs.getString("change_reason"),
+                        rs.getString("created_at"), rs.getString("value")),
                 entityId, recordId);
     }
 

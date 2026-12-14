@@ -9,9 +9,12 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -33,11 +36,13 @@ import io.mdmbox.metamodel.store.MetamodelRepository;
 import io.mdmbox.metamodel.store.MetamodelRepository.AttributeRow;
 import io.mdmbox.metamodel.store.MetamodelRepository.EntityRow;
 import io.mdmbox.records.api.RecordController;
+import io.mdmbox.records.api.RecordExportController;
 import io.mdmbox.records.service.AttributeMasker;
 import io.mdmbox.records.service.CreateRequestService;
 import io.mdmbox.records.service.CreateRequestService.CreateResponse;
 import io.mdmbox.records.service.DeactivationService;
 import io.mdmbox.records.service.DeactivationService.DeactivateResponse;
+import io.mdmbox.records.service.RecordExportService;
 import io.mdmbox.records.service.UpdateRecordService;
 import io.mdmbox.records.store.RecordRepository;
 
@@ -46,9 +51,11 @@ class ApiContractTest {
     private CreateRequestService createRequests;
     private UpdateRecordService updateRecords;
     private DeactivationService deactivations;
+    private RecordExportService exports;
     private MetamodelRepository metamodelRepository;
     private MetamodelService metamodelService;
     private MockMvc recordsMvc;
+    private MockMvc exportMvc;
     private MockMvc metamodelMvc;
 
     @BeforeEach
@@ -56,6 +63,7 @@ class ApiContractTest {
         createRequests = mock(CreateRequestService.class);
         updateRecords = mock(UpdateRecordService.class);
         deactivations = mock(DeactivationService.class);
+        exports = mock(RecordExportService.class);
         metamodelRepository = mock(MetamodelRepository.class);
         metamodelService = mock(MetamodelService.class);
         ObjectMapper mapper = new ObjectMapper()
@@ -66,6 +74,8 @@ class ApiContractTest {
                 metamodelRepository, new AttributeMasker(mapper), mapper)).setMessageConverters(converter).build();
         metamodelMvc = MockMvcBuilders.standaloneSetup(
                 new MetamodelController(metamodelService, mapper)).setMessageConverters(converter).build();
+        exportMvc = MockMvcBuilders.standaloneSetup(
+                new RecordExportController(exports)).build();
     }
 
     @Test
@@ -110,6 +120,21 @@ class ApiContractTest {
         recordsMvc.perform(get("/api/records/legal_entity/LE-000001")
                         .param("asOf", "not-a-date"))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void exportReturnsCsvAttachment() throws Exception {
+        when(exports.export(eq("legal_entity"), any())).thenReturn(
+                new RecordExportService.CsvFile("legal_entity_current.csv",
+                        "\uFEFFgolden_key\nLE-000001\n".getBytes(StandardCharsets.UTF_8), 1));
+
+        exportMvc.perform(post("/api/records/export/legal_entity")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"mode\":\"current\"}"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Content-Disposition",
+                        "attachment; filename=\"legal_entity_current.csv\""))
+                .andExpect(header().string("X-Export-Rows", "1"))
+                .andExpect(content().contentTypeCompatibleWith("text/csv"));
     }
 
     @Test

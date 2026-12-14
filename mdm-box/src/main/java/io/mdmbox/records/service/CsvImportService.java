@@ -3,7 +3,6 @@ package io.mdmbox.records.service;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
-import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -41,7 +40,7 @@ public class CsvImportService {
 
     private record CsvRow(int number, Map<String, Object> attributes) {}
 
-    private final ObjectMapper mapper;
+    private final CsvValues csvValues;
     private final CreateRequestService createRequests;
     private final MetamodelRepository metamodel;
     private final TransactionTemplate transactions;
@@ -50,7 +49,7 @@ public class CsvImportService {
     public CsvImportService(ObjectMapper mapper, CreateRequestService createRequests,
                             MetamodelRepository metamodel, PlatformTransactionManager transactionManager,
                             @Value("${mdm.import.csv.chunk-size:500}") int chunkSize) {
-        this.mapper = mapper;
+        this.csvValues = new CsvValues(mapper);
         this.createRequests = createRequests;
         this.metamodel = metamodel;
         this.transactions = new TransactionTemplate(transactionManager);
@@ -133,34 +132,10 @@ public class CsvImportService {
         for (int i = 0; i < header.size(); i++) {
             String value = values.get(i);
             if (!value.isEmpty()) {
-                attributes.put(header.get(i), typedValue(schema.get(header.get(i)), value));
+                attributes.put(header.get(i), csvValues.typedValue(schema.get(header.get(i)), value));
             }
         }
         return attributes;
-    }
-
-    private Object typedValue(AttributeRow attribute, String value) {
-        if (attribute == null) {
-            return value;
-        }
-        try {
-            return switch (attribute.dataType()) {
-                case "integer" -> Long.valueOf(value);
-                case "decimal" -> new BigDecimal(value);
-                case "boolean" -> parseBoolean(value);
-                case "composed" -> mapper.readValue(value, Map.class);
-                default -> value;
-            };
-        } catch (Exception e) {
-            return value;
-        }
-    }
-
-    private Object parseBoolean(String value) {
-        if ("true".equalsIgnoreCase(value) || "false".equalsIgnoreCase(value)) {
-            return Boolean.parseBoolean(value);
-        }
-        return value;
     }
 
     private void validateHeader(List<String> header) {

@@ -47,6 +47,15 @@ public class UpdateRecordService {
 
     @Transactional
     public UpdateResponse handle(String entityCode, String goldenKey, UpdateRequest request) {
+        return apply(entityCode, goldenKey, request);
+    }
+
+    /**
+     * Та же логика без собственной транзакции: вызывающий код (например,
+     * массовое обновление через CSV) держит транзакцию строки и сам решает,
+     * как обработать бизнес-ошибку, не помечая её rollback-only.
+     */
+    UpdateResponse apply(String entityCode, String goldenKey, UpdateRequest request) {
         EntityRow entity = metamodel.findEntityByCode(entityCode)
                 .orElseThrow(() -> ApiException.notFound("сущность " + entityCode));
         RecordRow record = records.findByGoldenKeyForUpdate(entity.id(), goldenKey)

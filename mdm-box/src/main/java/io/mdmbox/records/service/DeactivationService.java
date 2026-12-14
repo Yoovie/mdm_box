@@ -44,6 +44,14 @@ public class DeactivationService {
 
     @Transactional
     public DeactivateResponse handle(String entityCode, String goldenKey, DeactivateRequest request) {
+        return apply(entityCode, goldenKey, request);
+    }
+
+    /**
+     * Та же логика без собственной транзакции: массовая архивация через CSV
+     * держит транзакцию строки и сама обрабатывает бизнес-отказы.
+     */
+    DeactivateResponse apply(String entityCode, String goldenKey, DeactivateRequest request) {
         if (request == null || request.author() == null || request.author().isBlank()
                 || request.change_reason() == null || request.change_reason().isBlank()) {
             throw new ApiException("author и change_reason обязательны");

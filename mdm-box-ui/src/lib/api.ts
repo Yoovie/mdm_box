@@ -24,6 +24,26 @@ async function request<T>(path: string, init?: RequestInit, acceptedErrorStatuse
   return response.json() as Promise<T>
 }
 
+async function requestBlob(path: string, init?: RequestInit): Promise<{ blob: Blob; filename: string; rows: number }> {
+  const response = await fetch(`${API_BASE}${path}`, init)
+  if (!response.ok) {
+    const text = await response.text()
+    let message = text
+    try {
+      const body = JSON.parse(text) as { message?: string; error?: string; detail?: string }
+      message = body.message || body.detail || body.error || text
+    } catch { /* текст ошибки уже получен */ }
+    throw new ApiError(message || `HTTP ${response.status}`, response.status)
+  }
+  const disposition = response.headers.get('Content-Disposition') || ''
+  const match = /filename="?([^";]+)"?/.exec(disposition)
+  return {
+    blob: await response.blob(),
+    filename: match ? decodeURIComponent(match[1]) : 'export.csv',
+    rows: Number(response.headers.get('X-Export-Rows') || 0),
+  }
+}
+
 function json(method: string, body: unknown): RequestInit {
   return { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
 }
@@ -139,8 +159,9 @@ export interface DeactivateResult { golden_key: string; status: string; version:
 export interface CsvRow {
   row: number
   source_request_id: string
-  result: 'OK_NEW' | 'OK_EXISTING' | 'REJECTED' | 'ERROR'
+  result: 'OK_NEW' | 'OK_UPDATED' | 'OK_ARCHIVED' | 'OK_EXISTING' | 'REJECTED' | 'ERROR'
   golden_key: string | null
+  version?: number | null
   errors: string[] | null
 }
 export interface CsvReport {
@@ -262,6 +283,26 @@ export const api = {
     form.append('entity_code', entityCode)
     return request<CsvReport>('/api/records/import/csv', { method: 'POST', body: form })
   },
+  importCsvUpdates: (file: File, sourceSystem: string, entityCode: string, author: string, changeReason: string) => {
+    const form = new FormData()
+    form.append('file', file)
+    form.append('source_system', sourceSystem)
+    form.append('entity_code', entityCode)
+    form.append('author', author)
+    form.append('change_reason', changeReason)
+    return request<CsvReport>('/api/records/import/csv/updates', { method: 'POST', body: form })
+  },
+  importCsvDeactivations: (file: File, sourceSystem: string, entityCode: string, author: string, changeReason: string) => {
+    const form = new FormData()
+    form.append('file', file)
+    form.append('source_system', sourceSystem)
+    form.append('entity_code', entityCode)
+    form.append('author', author)
+    form.append('change_reason', changeReason)
+    return request<CsvReport>('/api/records/import/csv/deactivations', { method: 'POST', body: form })
+  },
+  exportCsv: (entity: string, body: { status?: string; golden_keys?: string[]; mode: 'current' | 'versions' }) =>
+    requestBlob(`/api/records/export/${encodeURIComponent(entity)}`, json('POST', body)),
   outbox: (entity: string, limit: number) => request<OutboxEvent[]>(
     `/api/outbox?limit=${limit}${entity ? `&entity=${encodeURIComponent(entity)}` : ''}`),
 }

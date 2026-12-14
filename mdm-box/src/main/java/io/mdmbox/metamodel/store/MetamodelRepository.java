@@ -358,8 +358,22 @@ public class MetamodelRepository {
     }
 
     /** Атрибуты сразу для набора версий метамодели — чтобы не делать N+1 при чтении списка. */
-    public Map<Long, List<AttributeRow>> attributesOfVersions(Collection<Long> entityVersionIds) {
+    /** Номера версий метамодели по их id — для экспорта (entity_version в CSV). */
+    public Map<Long, Integer> versionNumbers(Collection<Long> entityVersionIds) {
         if (entityVersionIds == null || entityVersionIds.isEmpty()) {
+            return Map.of();
+        }
+        List<Long> ids = entityVersionIds.stream().distinct().toList();
+        String placeholders = String.join(", ", java.util.Collections.nCopies(ids.size(), "?"));
+        Map<Long, Integer> result = new HashMap<>();
+        jdbc.query("SELECT id, version FROM entity_version WHERE id IN (" + placeholders + ")",
+                rs -> {
+                    result.put(rs.getLong("id"), rs.getInt("version"));
+                }, ids.toArray());
+        return result;
+    }
+
+    public Map<Long, List<AttributeRow>> attributesOfVersions(Collection<Long> entityVersionIds) {        if (entityVersionIds == null || entityVersionIds.isEmpty()) {
             return Map.of();
         }
         List<Long> ids = entityVersionIds.stream().distinct().toList();

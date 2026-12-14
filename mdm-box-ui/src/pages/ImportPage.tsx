@@ -14,8 +14,11 @@ function errorText(error: unknown) { return error instanceof Error ? error.messa
 export function ImportPage() {
   const entities = useQuery({ queryKey: ['entities'], queryFn: api.entities })
   const activeEntities = (entities.data ?? []).filter(item => item.status !== 'archived')
+  const [mode, setMode] = useState<'create' | 'update' | 'deactivate'>('create')
   const [entity, setEntity] = useState('')
   const [sourceSystem, setSourceSystem] = useState('legacy')
+  const [author, setAuthor] = useState('steward')
+  const [changeReason, setChangeReason] = useState('')
   const [file, setFile] = useState<File | null>(null)
   const [formError, setFormError] = useState('')
   const [report, setReport] = useState<CsvReport | null>(null)
@@ -23,33 +26,64 @@ export function ImportPage() {
     if (activeEntities.length) setEntity(value => activeEntities.some(item => item.code === value) ? value : activeEntities[0].code)
   }, [activeEntities])
   const importCsv = useMutation({
-    mutationFn: () => api.importCsv(file!, sourceSystem, entity),
+    mutationFn: () => mode === 'update'
+      ? api.importCsvUpdates(file!, sourceSystem, entity, author, changeReason)
+      : mode === 'deactivate'
+        ? api.importCsvDeactivations(file!, sourceSystem, entity, author, changeReason)
+        : api.importCsv(file!, sourceSystem, entity),
     onSuccess: data => { setReport(data); setFormError('') },
     onError: error => { setFormError(errorText(error)); setReport(null) },
   })
   function submit(event: FormEvent) {
     event.preventDefault(); setFormError(''); setReport(null)
     if (!entity || !sourceSystem.trim()) return setFormError('Выберите сущность и укажите source system')
+    if (mode !== 'create' && (!author.trim() || !changeReason.trim())) return setFormError('Для этой операции заполните автора и причину изменения')
     if (!file) return setFormError('Выберите CSV-файл')
     if (!file.name.toLowerCase().endsWith('.csv')) return setFormError('Файл должен иметь расширение .csv')
     importCsv.mutate()
   }
   const created = report?.rows.filter(row => row.result === 'OK_NEW').length || 0
+  const updated = report?.rows.filter(row => row.result === 'OK_UPDATED').length || 0
+  const archived = report?.rows.filter(row => row.result === 'OK_ARCHIVED').length || 0
   const existing = report?.rows.filter(row => row.result === 'OK_EXISTING').length || 0
+  const successCount = mode === 'update' ? updated : mode === 'deactivate' ? archived : created
   const rejectedRows = report?.rows.filter(row => row.result === 'REJECTED') || []
-  return <><PageHeader title="Импорт CSV" description="Adoption-реплей через create-request с идемпотентностью «файл:строка»" />
+  const cards: [string, number][] = mode === 'create'
+    ? [['Всего строк', report?.total || 0], ['Создано', successCount], ['Уже существует', existing], ['Отклонено', report?.rejected || 0]]
+    : mode === 'update'
+      ? [['Всего строк', report?.total || 0], ['Обновлено', successCount], ['Повторно пропущено', existing], ['Отклонено', report?.rejected || 0]]
+      : [['Всего строк', report?.total || 0], ['Архивировано', successCount], ['Повторно пропущено', existing], ['Отклонено', report?.rejected || 0]]
+  const modeDescription = mode === 'create'
+    ? 'Adoption-реплей через create-request с идемпотентностью «файл:строка»'
+    : mode === 'update'
+      ? 'Массовое обновление записей по golden key: новая версия с автором и причиной'
+      : 'Массовая архивация записей по golden key: active → archived без новой версии'
+  const panelHint = mode === 'create'
+    ? 'Первая строка CSV должна содержать коды атрибутов; множественные значения передаются JSON-массивом в ячейке.'
+    : mode === 'update'
+      ? 'Колонка golden_key обязательна; меняются только колонки из файла, остальные берутся из текущей версии.'
+      : 'Колонка golden_key обязательна; остальные колонки игнорируются. Запись active → archived, событие Deactivated.'
+  const actionWord = mode === 'update' ? 'Обновить' : mode === 'deactivate' ? 'Архивировать' : 'Импортировать'
+  return <><PageHeader title="Импорт CSV" description={modeDescription} />
     <div className="space-y-5 p-6">
-      <Panel><PanelHeader><PanelTitle>Загрузка файла</PanelTitle><PanelDescription>Первая строка CSV должна содержать коды атрибутов.</PanelDescription></PanelHeader><PanelContent><form onSubmit={submit} className="grid grid-cols-[240px_240px_1fr_auto] items-end gap-3">
-        <div><Label htmlFor="import-entity">Сущность</Label><Select id="import-entity" value={entity} onChange={e => setEntity(e.target.value)}><option value="">Выберите сущность</option>{activeEntities.map(item => <option key={item.code} value={item.code}>{item.code}</option>)}</Select></div>
-        <div><Label htmlFor="import-source">Source system</Label><Input id="import-source" value={sourceSystem} onChange={e => setSourceSystem(e.target.value)} /></div>
-        <div><Label htmlFor="csv-file">CSV-файл</Label><Input id="csv-file" type="file" accept=".csv,text/csv" onChange={e => setFile(e.target.files?.[0] || null)} className="px-2 py-1.5" /></div>
-        <Button type="submit" disabled={importCsv.isPending}><Upload className="h-4 w-4" />{importCsv.isPending ? 'Импорт…' : 'Импортировать'}</Button>
+      <Panel><PanelHeader><PanelTitle>Загрузка файла</PanelTitle><PanelDescription>{panelHint}</PanelDescription></PanelHeader><PanelContent><form onSubmit={submit} className="space-y-3">
+        <div className="grid grid-cols-[180px_240px_240px_1fr_auto] items-end gap-3">
+          <div><Label htmlFor="import-mode">Операция</Label><Select id="import-mode" value={mode} onChange={e => { setMode(e.target.value as 'create' | 'update' | 'deactivate'); setReport(null); setFormError('') }}><option value="create">Создание</option><option value="update">Обновление</option><option value="deactivate">Архивация</option></Select></div>
+          <div><Label htmlFor="import-entity">Сущность</Label><Select id="import-entity" value={entity} onChange={e => setEntity(e.target.value)}><option value="">Выберите сущность</option>{activeEntities.map(item => <option key={item.code} value={item.code}>{item.code}</option>)}</Select></div>
+          <div><Label htmlFor="import-source">Source system</Label><Input id="import-source" value={sourceSystem} onChange={e => setSourceSystem(e.target.value)} /></div>
+          <div><Label htmlFor="csv-file">CSV-файл</Label><Input id="csv-file" type="file" accept=".csv,text/csv" onChange={e => setFile(e.target.files?.[0] || null)} className="px-2 py-1.5" /></div>
+          <Button type="submit" disabled={importCsv.isPending}><Upload className="h-4 w-4" />{importCsv.isPending ? 'Обработка…' : actionWord}</Button>
+        </div>
+        {mode !== 'create' && <div className="grid grid-cols-[240px_1fr] items-end gap-3">
+          <div><Label htmlFor="import-author">Автор</Label><Input id="import-author" value={author} onChange={e => setAuthor(e.target.value)} /></div>
+          <div><Label htmlFor="import-reason">Причина изменения</Label><Input id="import-reason" value={changeReason} onChange={e => setChangeReason(e.target.value)} placeholder="например, сверка с ЕГРЮЛ" /></div>
+        </div>}
       </form>{formError && <ErrorAlert className="mt-4">{formError}</ErrorAlert>}</PanelContent></Panel>
       {report && <>
-        <div className="grid grid-cols-4 gap-3">{[['Всего строк', report.total], ['Создано', created], ['Уже существует', existing], ['Отклонено', report.rejected]].map(([label, value]) => <Panel key={label}><PanelContent className="py-4"><div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{label}</div><div className="mt-1 font-mono text-2xl font-semibold">{value}</div></PanelContent></Panel>)}</div>
+        <div className="grid grid-cols-4 gap-3">{cards.map(([label, value]) => <Panel key={label}><PanelContent className="py-4"><div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{label}</div><div className="mt-1 font-mono text-2xl font-semibold">{value}</div></PanelContent></Panel>)}</div>
         {report.failed > 0 && <ErrorAlert>Ошибки обработки: {report.failed}. Подробности доступны в построчном ответе сервера.</ErrorAlert>}
         <Panel><PanelHeader><PanelTitle>REJECTED-строки</PanelTitle><PanelDescription>{report.file} · причины отклонения валидации</PanelDescription></PanelHeader><PanelContent className="p-0">
-          {!rejectedRows.length ? <div className="p-4"><Empty>Отклонённых строк нет</Empty></div> : <Table><TableHeader><TableRow><TableHead>Строка</TableHead><TableHead>Source request ID</TableHead><TableHead>Причины</TableHead></TableRow></TableHeader><TableBody>{rejectedRows.map(row => <TableRow key={row.source_request_id}><TableCell className="mono">{row.row}</TableCell><TableCell className="mono">{row.source_request_id}</TableCell><TableCell className="text-red-800">{row.errors?.join('; ')}</TableCell></TableRow>)}</TableBody></Table>}
+          {!rejectedRows.length ? <div className="p-4"><Empty>Отклонённых строк нет</Empty></div> : <Table><TableHeader><TableRow><TableHead>Строка</TableHead><TableHead>Source request ID</TableHead><TableHead>Golden key</TableHead><TableHead>Причины</TableHead></TableRow></TableHeader><TableBody>{rejectedRows.map(row => <TableRow key={row.source_request_id}><TableCell className="mono">{row.row}</TableCell><TableCell className="mono">{row.source_request_id}</TableCell><TableCell className="mono">{row.golden_key || '—'}</TableCell><TableCell className="text-red-800">{row.errors?.join('; ')}</TableCell></TableRow>)}</TableBody></Table>}
         </PanelContent></Panel>
       </>}
     </div></>
