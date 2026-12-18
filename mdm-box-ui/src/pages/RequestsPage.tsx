@@ -21,6 +21,7 @@ import { cn, dateValue } from '@/lib/utils'
 import { containsMask, maskedPaths, stripMaskedValues } from '@/lib/masking'
 import { typeBadgeClassFor } from '@/lib/typeBadge'
 import { UI_SOURCE_SYSTEM } from '@/lib/source'
+import { newRequestCode } from '@/lib/requestCode'
 import { usePageState } from '@/lib/pageState'
 
 function errorText(error: unknown) { return error instanceof Error ? error.message : 'Неизвестная ошибка' }
@@ -450,7 +451,8 @@ export function RequestsPage() {
   const [operation, setOperation] = usePageState<Operation>('requests.operation', 'create')
   const [mode, setMode] = usePageState<Mode>('requests.mode', 'form')
   const [entity, setEntity] = usePageState('requests.entity', '')
-  const [requestId, setRequestId] = usePageState('requests.requestId', () => `ui-${Date.now()}`)
+  const [requestCode, setRequestCode] = usePageState('requests.requestCode', () => newRequestCode())
+  const [lastRequestCode, setLastRequestCode] = usePageState('requests.lastRequestCode', '')
   const [formValues, setFormValues] = usePageState<Record<string, unknown>>('requests.formValues', {})
   const [attributes, setAttributes] = usePageState('requests.attributes', DEFAULT_ATTRIBUTES)
   const [keyInput, setKeyInput] = usePageState('requests.keyInput', '')
@@ -523,7 +525,7 @@ export function RequestsPage() {
     setKeyInput('')
     setInitializedSnapshot('')
     resetEditor()
-    setRequestId(`ui-${Date.now()}`)
+    setRequestCode(newRequestCode())
     setEdit(value => ({ ...value, reason: '', validFrom: '' }))
   }
 
@@ -532,7 +534,7 @@ export function RequestsPage() {
     if (!entity) return showError(new Error('Выберите сущность'))
     if (!keyInput.trim()) return showError(new Error('Укажите golden key'))
     setInitializedSnapshot('')
-    setRequestId(`ui-${Date.now()}`)
+    setRequestCode(newRequestCode())
     setTarget({ entity, key: keyInput.trim() })
   }
 
@@ -547,14 +549,14 @@ export function RequestsPage() {
 
   const create = useMutation({
     mutationFn: api.createRequest,
-    onSuccess: data => { setOutcome({ kind: 'create', data }); setFormError(''); setErrorStatus(null) },
+    onSuccess: data => { setOutcome({ kind: 'create', data }); setFormError(''); setErrorStatus(null); setRequestCode(newRequestCode()) },
     onError: showError,
   })
   const update = useMutation({
     mutationFn: (body: Parameters<typeof api.updateRecord>[2]) => api.updateRecord(target!.entity, target!.key, body),
     onSuccess: data => {
       setOutcome({ kind: 'update', data }); setFormError(''); setErrorStatus(null)
-      setRequestId(`ui-${Date.now()}`)
+      setRequestCode(newRequestCode())
       setEdit(value => ({ ...value, reason: '', validFrom: '' }))
       invalidate()
     },
@@ -564,7 +566,7 @@ export function RequestsPage() {
     mutationFn: (body: Parameters<typeof api.deactivateRecord>[2]) => api.deactivateRecord(target!.entity, target!.key, body),
     onSuccess: data => {
       setOutcome({ kind: 'deactivate', data }); setFormError(''); setErrorStatus(null)
-      setRequestId(`ui-${Date.now()}`)
+      setRequestCode(newRequestCode())
       setEdit(value => ({ ...value, reason: '' }))
       invalidate()
     },
@@ -590,7 +592,7 @@ export function RequestsPage() {
 
   function submitCreate() {
     clearFeedback()
-    if (!requestId.trim() || !entity) return showError(new Error('Заполните request ID и сущность'))
+    if (!entity) return showError(new Error('Выберите сущность'))
     let parsed: Record<string, unknown>
     if (mode === 'form') {
       if (!fields.length) return showError(new Error('У сущности нет опубликованных атрибутов — используйте режим JSON или опубликуйте метамодель'))
@@ -604,14 +606,15 @@ export function RequestsPage() {
         if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object') throw new Error()
       } catch { return showError(new Error('Attributes должен быть корректным JSON-объектом')) }
     }
-    create.mutate({ source_system: UI_SOURCE_SYSTEM, source_request_id: requestId, entity_code: entity, attributes: parsed })
+    setLastRequestCode(requestCode)
+    create.mutate({ source_system: UI_SOURCE_SYSTEM, source_request_id: requestCode, entity_code: entity, attributes: parsed })
   }
 
   function submitUpdate() {
     clearFeedback()
     if (!target || !loaded) return showError(new Error('Загрузите запись по golden key'))
     if (loaded.record_status !== 'active') return showError(new Error(`Обновление доступно только для active; текущий статус — ${loaded.record_status}`))
-    if (!requestId.trim() || !edit.author.trim()) return showError(new Error('Заполните request ID и автора'))
+    if (!edit.author.trim()) return showError(new Error('Заполните автора'))
     let parsed: Record<string, unknown>
     if (mode === 'form') {
       if (!fields.length) return showError(new Error('У сущности нет опубликованных атрибутов — используйте режим JSON или опубликуйте метамодель'))
@@ -627,10 +630,11 @@ export function RequestsPage() {
     if (containsMask(parsed)) return showError(new Error('Значение *** — это маска чтения. Заполните скрытые поля заново, чтобы не перезаписать данные.'))
     const validFrom = edit.validFrom ? new Date(edit.validFrom).toISOString() : undefined
     if (validFrom && dateValue(validFrom) < new Date() && !edit.reason.trim()) return showError(new Error('Для исправления задним числом укажите причину изменения'))
+    setLastRequestCode(requestCode)
     update.mutate({
       expected_version: loaded.version,
       source_system: UI_SOURCE_SYSTEM,
-      request_id: requestId.trim(),
+      request_id: requestCode.trim(),
       author: edit.author,
       change_reason: edit.reason,
       valid_from: validFrom,
@@ -642,12 +646,13 @@ export function RequestsPage() {
     clearFeedback()
     if (!target || !loaded) return showError(new Error('Загрузите запись по golden key'))
     if (loaded.record_status !== 'active') return showError(new Error(`Деактивация доступна только для active; текущий статус — ${loaded.record_status}`))
-    if (!requestId.trim() || !edit.author.trim() || !edit.reason.trim()) {
-      return showError(new Error('Заполните request ID, автора и причину деактивации'))
+    if (!edit.author.trim() || !edit.reason.trim()) {
+      return showError(new Error('Заполните автора и причину деактивации'))
     }
+    setLastRequestCode(requestCode)
     deactivate.mutate({
       source_system: UI_SOURCE_SYSTEM,
-      request_id: requestId.trim(),
+      request_id: requestCode.trim(),
       author: edit.author,
       change_reason: edit.reason,
     })
@@ -697,14 +702,6 @@ export function RequestsPage() {
                   {operation === 'create'
                     ? <div className="grid gap-3 md:grid-cols-2">
                       <div><Label htmlFor="create-entity">Сущность</Label><Select id="create-entity" value={entity} onChange={e => selectEntity(e.target.value)}><option value="">Выберите сущность</option>{activeEntities.map(item => <option key={item.code} value={item.code}>{item.code}</option>)}</Select></div>
-                      <div>
-                        <Label htmlFor="request-id">Request ID</Label>
-                        <div className="flex gap-2">
-                          <Input id="request-id" className="mono flex-1" value={requestId} onChange={e => setRequestId(e.target.value)} />
-                          <Button type="button" variant="outline" className="shrink-0" onClick={() => { setRequestId(`ui-${Date.now()}`); setOutcome(null) }}>Новый request ID</Button>
-                        </div>
-                        <p className="mt-1 text-[11px] text-muted-foreground">Повторная отправка с этим же ID не создаст дубль.</p>
-                      </div>
                     </div>
                     : <>
                       <div className="grid gap-3 md:grid-cols-2">
@@ -716,14 +713,6 @@ export function RequestsPage() {
                             <Button type="button" variant="outline" className="shrink-0" onClick={loadTarget} disabled={recordQuery.isFetching}>Загрузить</Button>
                           </div>
                         </div>
-                      </div>
-                      <div>
-                        <Label htmlFor="request-id">Request ID</Label>
-                        <div className="flex gap-2">
-                          <Input id="request-id" className="mono flex-1" value={requestId} onChange={e => setRequestId(e.target.value)} />
-                          <Button type="button" variant="outline" className="shrink-0" onClick={() => setRequestId(`ui-${Date.now()}`)}>Новый request ID</Button>
-                        </div>
-                        <p className="mt-1 text-[11px] text-muted-foreground">Идентификатор операции для аудита и трассировки.</p>
                       </div>
                       {target && recordQuery.isLoading && <Loading label="Загрузка записи…" />}
                       {target && recordQuery.error && !recordQuery.isLoading && <ErrorAlert>{errorText(recordQuery.error)}</ErrorAlert>}
@@ -811,7 +800,10 @@ export function RequestsPage() {
                     : 'Здесь появится новый статус записи и текущая версия.'}
               </p>
             </div>
-            : <OutcomeView outcome={outcome} />}
+            : <>
+              <OutcomeView outcome={outcome} />
+              {lastRequestCode && <div className="mt-3 rounded-md border bg-slate-50 px-3 py-2 text-xs text-muted-foreground">Request code: <span className="mono font-medium text-slate-700">{lastRequestCode}</span></div>}
+            </>}
         </PanelContent>
       </Panel>
     </div>

@@ -216,7 +216,7 @@ curl -X PUT localhost:8080/api/records/legal_entity/LE-000001 \
 
 `expected_version` обязателен: при несовпадении с текущей версией API возвращает 409.
 Необязательный `request_id` — идентификатор операции для аудита и outbox; если не передан,
-сервер генерирует UUID.
+сервер генерирует UUID. UI передаёт человекочитаемый код вида `REQ-YYYYMMDD-HHmmss-XXXXXX`.
 Опциональный `valid_from` в ISO-8601 планирует будущую версию: старый valid-time
 интервал закрывается на её границе, но `current_version_id` и outbox не меняются
 до активации scheduler'ом. As-of чтение использует только valid-time интервалы.

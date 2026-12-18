@@ -13,6 +13,7 @@ import { Empty, ErrorAlert, Loading, SuccessAlert } from '@/components/ui/alert'
 import { cn } from '@/lib/utils'
 import { containsMask, maskedPaths, stripMaskedValues } from '@/lib/masking'
 import { UI_SOURCE_SYSTEM } from '@/lib/source'
+import { newRequestCode } from '@/lib/requestCode'
 import { usePageState } from '@/lib/pageState'
 
 function errorText(error: unknown) { return error instanceof Error ? error.message : 'Неизвестная ошибка' }
@@ -36,6 +37,7 @@ export function RecordsPage() {
   const [attributes, setAttributes] = usePageState('records.attributes', '{}')
   const [attributesSignature, setAttributesSignature] = usePageState('records.attributesSignature', '')
   const [edit, setEdit] = usePageState('records.edit', () => ({ author: 'steward', reason: '', validFrom: '' }))
+  const [requestCode, setRequestCode] = usePageState('records.requestCode', () => newRequestCode())
   const [formError, setFormError] = usePageState('records.formError', '')
   const [notice, setNotice] = usePageState('records.notice', '')
 
@@ -85,7 +87,7 @@ export function RecordsPage() {
   }
   const update = useMutation({
     mutationFn: (body: Parameters<typeof api.updateRecord>[2]) => api.updateRecord(search!.entity, search!.key, body),
-    onSuccess: result => { setNotice(`Сохранена версия ${result.version}`); setFormError(''); setEdit(value => ({ ...value, reason: '', validFrom: '' })); invalidate() },
+    onSuccess: result => { setNotice(`Сохранена версия ${result.version}`); setFormError(''); setRequestCode(newRequestCode()); setEdit(value => ({ ...value, reason: '', validFrom: '' })); invalidate() },
     onError: error => { setFormError(errorText(error)); setNotice('') },
   })
   const cancel = useMutation({
@@ -129,7 +131,7 @@ export function RecordsPage() {
     if (!edit.author.trim()) return setFormError('Заполните автора')
     const validFrom = edit.validFrom ? new Date(edit.validFrom).toISOString() : undefined
     if (validFrom && dateValue(validFrom) < new Date() && !edit.reason.trim()) return setFormError('Для исправления задним числом укажите причину изменения')
-    update.mutate({ expected_version: current.data.version, source_system: UI_SOURCE_SYSTEM, author: edit.author, change_reason: edit.reason, valid_from: validFrom, attributes: parsed })
+    update.mutate({ expected_version: current.data.version, source_system: UI_SOURCE_SYSTEM, request_id: requestCode, author: edit.author, change_reason: edit.reason, valid_from: validFrom, attributes: parsed })
   }
 
   const displayed = mode === 'current' ? current.data : asOfQuery.data

@@ -38,7 +38,6 @@ test('полный сценарий MDM на живом бэкенде', async (
   const phoneType = `ui_phone_${runId}`
   const entityPrefix = prefixFor('U', runId)
   const targetPrefix = prefixFor('T', runId)
-  const requestId = `e2e-create-${runId}`
   const attributes = {
     external_id: 'E2E001', display_name: 'Исходное наименование',
     phones: [{ kind: 'work', number: '+74951234567' }],
@@ -181,7 +180,6 @@ test('полный сценарий MDM на живом бэкенде', async (
 
   await page.getByRole('link', { name: 'Запросы', exact: true }).click()
   await page.getByRole('button', { name: 'JSON', exact: true }).click()
-  await page.getByLabel('Request ID', { exact: true }).fill(requestId)
   await page.getByLabel('Сущность', { exact: true }).selectOption(entityCode)
   await page.getByLabel('Attributes JSON', { exact: true }).fill(JSON.stringify(attributes, null, 2))
   await page.getByRole('button', { name: 'Выполнить create-request' }).click()
@@ -190,19 +188,13 @@ test('полный сценарий MDM на живом бэкенде', async (
   expect(goldenKey).toMatch(new RegExp(`^${entityPrefix}-\\d{6}$`))
 
   await page.getByRole('button', { name: 'Выполнить create-request' }).click()
-  await expect(page.getByText('OK_NEW', { exact: true })).toBeVisible()
-  await expect(page.locator('.font-mono.text-lg')).toHaveText(goldenKey)
-  await page.getByRole('button', { name: 'Новый request ID' }).click()
-  await page.getByRole('button', { name: 'Выполнить create-request' }).click()
   await expect(page.getByText('OK_EXISTING', { exact: true })).toBeVisible()
   await expect(page.locator('.font-mono.text-lg')).toHaveText(goldenKey)
-  await page.getByRole('button', { name: 'Новый request ID' }).click()
   await page.getByLabel('Attributes JSON', { exact: true }).fill(JSON.stringify({ external_id: 'E2E003' }, null, 2))
   await page.getByRole('button', { name: 'Выполнить create-request' }).click()
   await expect(page.getByText('REJECTED', { exact: true })).toBeVisible()
   await expect(page.getByText('Ошибки валидации')).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('create-rejected.png'), fullPage: true })
-  await page.getByRole('button', { name: 'Новый request ID' }).click()
   await page.getByLabel('Attributes JSON', { exact: true }).fill(JSON.stringify({
     external_id: 'E2E002', display_name: 'Некорректный телефон',
     phones: [{ kind: 'work', number: '+7 (495) 123-45-67', extra: true }],
@@ -215,7 +207,6 @@ test('полный сценарий MDM на живом бэкенде', async (
   // Создание через форму: поля подставляются из опубликованной метамодели.
   await page.getByLabel('Attributes JSON', { exact: true }).fill('{}')
   await page.getByRole('button', { name: 'Форма', exact: true }).click()
-  await page.getByRole('button', { name: 'Новый request ID' }).click()
   await page.getByLabel('Внешний идентификатор', { exact: true }).fill('E2E-FORM')
   await page.getByLabel('Наименование', { exact: true }).fill('Создано через форму')
   await page.getByLabel('Статус поставщика', { exact: true }).selectOption('active')

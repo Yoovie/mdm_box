@@ -72,7 +72,7 @@ export function ImportPage() {
           <div><Label htmlFor="import-mode">Операция</Label><Select id="import-mode" value={mode} onChange={e => { setMode(e.target.value as 'create' | 'update' | 'deactivate'); setReport(null); setFormError('') }}><option value="create">Создание</option><option value="update">Обновление</option><option value="deactivate">Архивация</option></Select></div>
           <div><Label htmlFor="import-entity">Сущность</Label><Select id="import-entity" value={entity} onChange={e => setEntity(e.target.value)}><option value="">Выберите сущность</option>{activeEntities.map(item => <option key={item.code} value={item.code}>{item.code}</option>)}</Select></div>
           <div><Label htmlFor="import-source">Source system</Label><Input id="import-source" value={sourceSystem} onChange={e => setSourceSystem(e.target.value)} /></div>
-          <div><Label htmlFor="csv-file">CSV-файл</Label><Input id="csv-file" type="file" accept=".csv,text/csv" onChange={e => setFile(e.target.files?.[0] || null)} className="px-2 py-1.5" /><p className="mt-1 truncate text-[11px] text-muted-foreground" title={file?.name}>{file ? `Выбран: ${file.name}` : 'Файл не выбран'}</p></div>
+          <div><Label htmlFor="csv-file">CSV-файл</Label><Input id="csv-file" type="file" accept=".csv,text/csv" onChange={e => setFile(e.target.files?.[0] || null)} className="px-2 py-1.5" /></div>
           <Button type="submit" disabled={importCsv.isPending}><Upload className="h-4 w-4" />{importCsv.isPending ? 'Обработка…' : actionWord}</Button>
         </div>
         {mode !== 'create' && <div className="grid grid-cols-[240px_1fr] items-end gap-3">
