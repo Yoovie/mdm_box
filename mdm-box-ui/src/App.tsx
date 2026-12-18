@@ -2,7 +2,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { Layout } from '@/components/Layout'
 import { MetamodelPage } from '@/pages/MetamodelPage'
 import { RecordsPage } from '@/pages/RecordsPage'
-import { CreateRequestPage } from '@/pages/CreateRequestPage'
+import { RequestsPage } from '@/pages/RequestsPage'
 import { ImportPage } from '@/pages/ImportPage'
 import { OutboxPage } from '@/pages/OutboxPage'
 import { ExportPage } from '@/pages/ExportPage'
@@ -14,7 +14,8 @@ export default function App() {
     <Route index element={<Navigate to="/metamodel" replace />} />
     <Route path="/metamodel" element={<MetamodelPage />} />
     <Route path="/records" element={<RecordsPage />} />
-    <Route path="/create-request" element={<CreateRequestPage />} />
+    <Route path="/requests" element={<RequestsPage />} />
+    <Route path="/create-request" element={<Navigate to="/requests" replace />} />
     <Route path="/import" element={<ImportPage />} />
     <Route path="/export" element={<ExportPage />} />
     <Route path="/outbox" element={<OutboxPage />} />

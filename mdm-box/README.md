@@ -286,12 +286,49 @@ curl 'localhost:8080/api/outbox?entity=legal_entity&limit=100'
 404 для отсутствующих сущностей/записей/версий, 409 для конфликтов состояния, дублей
 атрибутов и занятых имени/префикса сущности, 422 для ошибок валидации атрибутов записи.
 
+## Проверки (DQ)
+
+Правила контроля качества хранятся в `dq_rule`, привязаны к сущности и, кроме
+`freshness`, к атрибуту published-версии метамодели. Проверка только читает
+текущие версии записей: данные и outbox не меняются.
+
+Типы правил:
+
+- `required` — атрибут заполнен;
+- `regex` — строка соответствует шаблону;
+- `length` — длина строки в диапазоне `min`/`max`;
+- `range` — число в диапазоне `min`/`max`;
+- `unique` — значение не повторяется среди проверяемых записей;
+- `ref_exists` — golden key ссылки существует (архивная цель допустима);
+- `freshness` — запись обновлялась не позже `max_days` дней.
+
+```bash
+curl -X POST localhost:8080/api/checks/rules -H 'Content-Type: application/json' -d '{
+  "code": "le_inn_10", "name": "ИНН из 10 цифр", "entity_code": "legal_entity",
+  "attribute_code": "inn", "rule_type": "regex", "severity": "error",
+  "params": {"pattern": "^\\d{10}$"}
+}'
+curl 'localhost:8080/api/checks/rules?entity_code=legal_entity'
+curl -X POST localhost:8080/api/checks/runs -H 'Content-Type: application/json' \
+  -d '{"entity_code": "legal_entity", "include_archived": false}'
+curl 'localhost:8080/api/checks/runs?entity_code=legal_entity&limit=20'
+curl localhost:8080/api/checks/runs/<uuid>
+```
+
+Запуск создаёт запись в `dq_run` и findings в `dq_finding`; по умолчанию
+проверяются `active` и `merged_away` записи, `include_archived=true` добавляет
+архивные. `entity_code` можно не передавать — тогда проверяются все сущности,
+у которых есть активные правила. Значения атрибутов в findings не попадают,
+только golden key, атрибут и сообщение. Лимиты: `mdm.dq.max-records`
+(20000 записей) и `mdm.dq.max-findings` (10000 нарушений); при превышении — 422.
+
 ## Структура
 
 ```
 src/main/java/io/mdmbox/
   metamodel/      метамодель: api, service, store (ADR-016), generation (ADR-003)
   records/        записи: create-request + CSV, обновление/деактивация + scheduler, чтение + as-of (ADR-006)
+  dq/             DQ-правила и запуск проверок (ADR-012)
   integration/    outbox (ADR-007/020)
   common/         ошибки API
 src/main/resources/db/migration/   Flyway-миграции

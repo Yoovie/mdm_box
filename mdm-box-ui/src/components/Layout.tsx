@@ -5,7 +5,7 @@ import { cn } from '@/lib/utils'
 const navigation = [
   { to: '/metamodel', label: 'Метамодель', icon: Database },
   { to: '/records', label: 'Записи', icon: Files },
-  { to: '/create-request', label: 'Запросы', icon: FilePlus2 },
+  { to: '/requests', label: 'Запросы', icon: FilePlus2 },
   { to: '/import', label: 'Импорт', icon: Upload },
   { to: '/export', label: 'Экспорт', icon: Download },
   { to: '/outbox', label: 'События', icon: Radio },

@@ -10,6 +10,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Badge } from '@/components/ui/badge'
 import { Empty, ErrorAlert, Loading, SuccessAlert } from '@/components/ui/alert'
 import { cn, formatDate } from '@/lib/utils'
+import { typeBadgeClassFor } from '@/lib/typeBadge'
 
 const dataTypes = ['string', 'integer', 'decimal', 'boolean', 'date', 'timestamp', 'enum', 'ref', 'composed']
 const codePattern = /^[a-z][a-z0-9_]{0,49}$/
@@ -22,8 +23,8 @@ const emptyAttributeForm = () => ({
 function errorText(error: unknown) { return error instanceof Error ? error.message : 'Неизвестная ошибка' }
 function hasChecks(attribute: Attribute) { return Boolean(attribute.validation?.trim()) }
 function typeLabel(attribute: Pick<Attribute, 'data_type' | 'enum_type' | 'composed_type' | 'ref_targets'>) {
-  if (attribute.data_type === 'enum') return `enum:${attribute.enum_type ?? '—'}`
-  if (attribute.data_type === 'composed') return `strc:${attribute.composed_type ?? '—'}`
+  if (attribute.data_type === 'enum') return attribute.enum_type ?? '—'
+  if (attribute.data_type === 'composed') return attribute.composed_type ?? '—'
   if (attribute.data_type === 'ref') {
     const targets = jsonList(attribute.ref_targets)
     if (targets.length === 1) return `${targets[0]}_ref`
@@ -87,7 +88,7 @@ function AttributesTable({ attributes, onEdit, onDelete, deletePending = false }
     {editable && <TableHead>Действия</TableHead>}
   </TableRow></TableHeader><TableBody>{attributes.map(attribute => <TableRow key={attribute.code}>
     <TableCell><div className="mono font-semibold">{attribute.code}</div><div className="text-xs text-muted-foreground">{attribute.name}</div></TableCell>
-    <TableCell><Badge variant="outline" className="mono text-[11px]">{typeLabel(attribute)}</Badge></TableCell>
+    <TableCell><Badge variant="outline" className={cn('mono text-[11px]', typeBadgeClassFor(attribute.data_type))}>{typeLabel(attribute)}</Badge></TableCell>
     <TableCell><BoolMark value={attribute.required} /></TableCell>
     <TableCell><BoolMark value={attribute.multiple} /></TableCell>
     <TableCell title={maskingLabel(attribute)}><BoolMark value={['full', 'partial'].includes(attribute.masking_policy)} /></TableCell>

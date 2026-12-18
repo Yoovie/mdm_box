@@ -51,6 +51,10 @@ import io.mdmbox.metamodel.store.MetamodelRepository.AttributeRow;
 import io.mdmbox.records.api.RecordController;
 import io.mdmbox.records.service.AttributeMasker;
 import io.mdmbox.records.service.CreateRequestService;
+import io.mdmbox.dq.service.DataQualityService;
+import io.mdmbox.dq.service.DataQualityService.RuleRequest;
+import io.mdmbox.dq.service.DataQualityService.RunRequest;
+import io.mdmbox.dq.store.DataQualityRepository;
 import io.mdmbox.records.service.CsvImportService;
 import io.mdmbox.records.service.CsvUpdateService;
 import io.mdmbox.records.service.CsvDeactivationService;
@@ -78,6 +82,7 @@ class EndToEndTest {
     private CsvUpdateService csvUpdateService;
     private CsvDeactivationService csvDeactivationService;
     private RecordExportService recordExportService;
+    private DataQualityService dataQualityService;
     private UpdateRecordService updateRecordService;
     private DeactivationService deactivationService;
     private RecordActivationService activationService;
@@ -121,6 +126,8 @@ class EndToEndTest {
                 deactivationService, transactions.getTransactionManager());
         recordExportService = new RecordExportService(mapper, metamodelRepo, records,
                 new AttributeMasker(mapper), 1000);
+        dataQualityService = new DataQualityService(mapper, new DataQualityRepository(jdbc),
+                metamodelRepo, records, 1000, 1000);
         deactivationService = new DeactivationService(mapper, metamodelRepo, records, outbox);
         activationService = new RecordActivationService(
                 mapper, records, outbox, transactions.getTransactionManager());
@@ -1276,6 +1283,115 @@ class EndToEndTest {
         String csv = new String(file.content(), StandardCharsets.UTF_8);
         assertTrue(csv.contains("***"));
         assertFalse(csv.contains("top-secret"));
+    }
+
+    @Test
+    void dataQualityRulesFindViolationsAndRespectArchiveFlag() {
+        createRequestService.handle(new CreateRequest(
+                "erp", "dq-1", "legal_entity",
+                Map.of("inn", "7707083893", "name_full", "ООО Ромашка")));
+        createRequestService.handle(new CreateRequest(
+                "erp", "dq-2", "legal_entity",
+                Map.of("inn", "7801000005", "name_full", "АО Северный ветер")));
+        jdbc.update("""
+                UPDATE record SET updated_at = now() - interval '10 days'
+                WHERE entity_id = 1 AND golden_key = 'LE-000001'
+                """);
+
+        dataQualityService.createRule(new RuleRequest("le_inn_12", "ИНН из 12 цифр",
+                "legal_entity", "inn", "regex", "error",
+                Map.of("pattern", "^\\d{12}$"), null, null));
+        dataQualityService.createRule(new RuleRequest("le_status_unique", "Уникальный статус",
+                "legal_entity", "status", "unique", "warning", Map.of(), null, null));
+        dataQualityService.createRule(new RuleRequest("le_fresh", "Свежесть записи",
+                "legal_entity", null, "freshness", "warning",
+                Map.of("max_days", 1), null, null));
+
+        var run = dataQualityService.run(new RunRequest("legal_entity", false));
+
+        assertEquals("completed", run.run().status());
+        assertEquals(2, run.run().recordsChecked());
+        assertEquals(3, run.run().rulesChecked());
+        assertEquals(4, run.run().findings());
+        assertEquals(2, run.run().errors());
+        assertTrue(run.findings().stream().anyMatch(f -> "le_inn_12".equals(f.ruleCode())
+                && "LE-000001".equals(f.goldenKey())));
+        assertTrue(run.findings().stream().anyMatch(f -> "le_fresh".equals(f.ruleCode())
+                && f.message().contains("порог 1")));
+        assertTrue(run.findings().stream().anyMatch(f -> "le_status_unique".equals(f.ruleCode())
+                && f.message().contains("LE-000001") && f.message().contains("LE-000002")));
+
+        assertEquals(1, dataQualityService.history("legal_entity", 10).size());
+        assertEquals(run.findings().size(),
+                dataQualityService.getRun(run.run().id()).findings().size());
+
+        transactions.executeWithoutResult(status -> deactivationService.handle(
+                "legal_entity", "LE-000002",
+                new DeactivationService.DeactivateRequest("erp", "dq-archive", "steward", "тест")));
+        var withoutArchived = dataQualityService.run(new RunRequest("legal_entity", false));
+        assertEquals(1, withoutArchived.run().recordsChecked());
+        assertEquals(2, withoutArchived.run().findings());
+        var withArchived = dataQualityService.run(new RunRequest("legal_entity", true));
+        assertEquals(2, withArchived.run().recordsChecked());
+    }
+
+    @Test
+    void dataQualityChecksRefTargets() {
+        createRequestService.handle(new CreateRequest(
+                "erp", "dq-ref-1", "legal_entity",
+                Map.of("inn", "7707083893", "name_full", "ООО Ромашка")));
+        metamodelService.createEntity("dq_ref", "Ссылочная запись", "flat", "DR");
+        metamodelService.addAttribute("dq_ref", new AttributeSpec(
+                "target", "Цель", "ref", true, false, false, false, false,
+                "[\"legal_entity\"]", null, null, null, null));
+        metamodelService.publish("dq_ref");
+        createRequestService.handle(new CreateRequest(
+                "erp", "dq-ref-2", "dq_ref", Map.of("target", "LE-000001")));
+        dataQualityService.createRule(new RuleRequest("dq_ref_exists", "Цель существует",
+                "dq_ref", "target", "ref_exists", "error", Map.of(), null, null));
+
+        assertEquals(0, dataQualityService.run(
+                new RunRequest("dq_ref", false)).run().findings());
+
+        jdbc.update("""
+                UPDATE record_version SET value = jsonb_set(value, '{target}', '"LE-999999"')
+                WHERE record_id = (SELECT id FROM record WHERE golden_key = 'DR-000001')
+                  AND entity_id = (SELECT id FROM entity WHERE code = 'dq_ref')
+                """);
+        var broken = dataQualityService.run(new RunRequest("dq_ref", false));
+        assertEquals(1, broken.run().findings());
+        assertTrue(broken.findings().get(0).message().contains("LE-999999"));
+    }
+
+    @Test
+    void dataQualityValidatesRulesAndSupportsArchiving() {
+        dataQualityService.createRule(new RuleRequest("le_inn_10", "ИНН из 10 цифр",
+                "legal_entity", "inn", "regex", "error",
+                Map.of("pattern", "^\\d{10}$"), "проверка", null));
+        assertThrows(ApiException.class, () -> dataQualityService.createRule(
+                new RuleRequest("le_inn_10", "Дубль", "legal_entity", "inn", "regex",
+                        "error", Map.of("pattern", "^\\d{10}$"), null, null)));
+        assertThrows(ApiException.class, () -> dataQualityService.createRule(
+                new RuleRequest("le_range", "Диапазон", "legal_entity", "inn", "range",
+                        "error", Map.of("min", 1), null, null)));
+        assertThrows(ApiException.class, () -> dataQualityService.createRule(
+                new RuleRequest("le_bad_regex", "Regex", "legal_entity", "inn", "regex",
+                        "error", Map.of("pattern", "["), null, null)));
+        assertThrows(ApiException.class, () -> dataQualityService.createRule(
+                new RuleRequest("le_fresh_attr", "Свежесть", "legal_entity", "inn",
+                        "freshness", "error", Map.of("max_days", 1), null, null)));
+
+        var updated = dataQualityService.updateRule("le_inn_10",
+                new RuleRequest(null, "ИНН ровно 10", "legal_entity", "inn", "regex",
+                        "warning", Map.of("pattern", "^\\d{10}$"), "обновлено", "active"));
+        assertEquals("warning", updated.severity());
+        assertEquals("обновлено", updated.description());
+
+        dataQualityService.archiveRule("le_inn_10");
+        assertEquals("archived", dataQualityService.listRules("legal_entity", null).get(0).status());
+        assertTrue(dataQualityService.listRules("legal_entity", "active").isEmpty());
+        assertThrows(ApiException.class,
+                () -> dataQualityService.run(new RunRequest("legal_entity", false)));
     }
 
     @Test

@@ -32,6 +32,9 @@ public class RecordRepository {
     public record ExportVersionRow(int version, long entityVersionId, String validFrom, String validTo,
                                    String author, String changeReason, String createdAt, String value) {}
 
+    public record DqRecordRow(long id, String goldenKey, String status, int version,
+                              long entityVersionId, String value, java.time.OffsetDateTime updatedAt) {}
+
     public record ActivationRow(long id, long entityId, long recordId, String entityCode,
                                 String goldenKey, int version, int entityVersion, String value,
                                 String recordStatus, String validFrom, String validTo,
@@ -237,6 +240,33 @@ public class RecordRepository {
                         rs.getString("author"), rs.getString("change_reason"),
                         rs.getString("created_at"), rs.getString("value")),
                 entityId, recordId);
+    }
+
+    public List<DqRecordRow> findRecordsForDq(long entityId, int limit, Long cursor,
+                                             boolean includeArchived) {
+        StringBuilder sql = new StringBuilder("""
+                SELECT r.id, r.golden_key, r.status, r.updated_at, current.version,
+                       current.entity_version_id, current.value
+                FROM record r
+                JOIN record_version current
+                  ON current.id = r.current_version_id AND current.entity_id = r.entity_id
+                WHERE r.entity_id = ?
+                """);
+        List<Object> args = new ArrayList<>();
+        args.add(entityId);
+        if (cursor != null) {
+            sql.append(" AND r.id > ?");
+            args.add(cursor);
+        }
+        if (!includeArchived) {
+            sql.append(" AND r.status <> 'archived'");
+        }
+        sql.append(" ORDER BY r.id ASC LIMIT ?");
+        args.add(limit);
+        return jdbc.query(sql.toString(), (rs, n) -> new DqRecordRow(
+                rs.getLong("id"), rs.getString("golden_key"), rs.getString("status"),
+                rs.getInt("version"), rs.getLong("entity_version_id"), rs.getString("value"),
+                rs.getObject("updated_at", java.time.OffsetDateTime.class)), args.toArray());
     }
 
     public Optional<RecordRow> findByGoldenKey(long entityId, String goldenKey) {

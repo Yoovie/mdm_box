@@ -32,7 +32,7 @@ function parseFields(value: string) {
       const rawType = typeof item.data_type === 'string' && item.data_type ? item.data_type : 'тип не указан'
       const enumType = typeof item.enum_type === 'string' ? item.enum_type : ''
       const composedType = typeof item.composed_type === 'string' ? item.composed_type : ''
-      const dataType = rawType === 'enum' && enumType ? `enum:${enumType}` : rawType === 'composed' && composedType ? `strc:${composedType}` : rawType
+      const dataType = rawType === 'enum' && enumType ? enumType : rawType === 'composed' && composedType ? composedType : rawType
       const multiple = item.multiple === true
       return `${code}: ${dataType}${multiple ? '[]' : ''}`
     })

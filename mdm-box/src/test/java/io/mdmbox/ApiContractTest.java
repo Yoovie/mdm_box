@@ -15,9 +15,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.nio.charset.StandardCharsets;
+import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -28,8 +30,15 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.PropertyNamingStrategies;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 
 import io.mdmbox.common.ApiException;
+import io.mdmbox.dq.api.DataQualityController;
+import io.mdmbox.dq.service.DataQualityService;
+import io.mdmbox.dq.service.DataQualityService.FindingView;
+import io.mdmbox.dq.service.DataQualityService.RuleView;
+import io.mdmbox.dq.service.DataQualityService.RunSummary;
+import io.mdmbox.dq.service.DataQualityService.RunView;
 import io.mdmbox.metamodel.api.MetamodelController;
 import io.mdmbox.metamodel.service.MetamodelService;
 import io.mdmbox.metamodel.store.MetamodelRepository;
@@ -52,10 +61,12 @@ class ApiContractTest {
     private UpdateRecordService updateRecords;
     private DeactivationService deactivations;
     private RecordExportService exports;
+    private DataQualityService checks;
     private MetamodelRepository metamodelRepository;
     private MetamodelService metamodelService;
     private MockMvc recordsMvc;
     private MockMvc exportMvc;
+    private MockMvc checksMvc;
     private MockMvc metamodelMvc;
 
     @BeforeEach
@@ -64,10 +75,12 @@ class ApiContractTest {
         updateRecords = mock(UpdateRecordService.class);
         deactivations = mock(DeactivationService.class);
         exports = mock(RecordExportService.class);
+        checks = mock(DataQualityService.class);
         metamodelRepository = mock(MetamodelRepository.class);
         metamodelService = mock(MetamodelService.class);
         ObjectMapper mapper = new ObjectMapper()
-                .setPropertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE);
+                .setPropertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE)
+                .registerModule(new JavaTimeModule());
         var converter = new MappingJackson2HttpMessageConverter(mapper);
         recordsMvc = MockMvcBuilders.standaloneSetup(new RecordController(
                 createRequests, updateRecords, deactivations, mock(RecordRepository.class),
@@ -76,6 +89,8 @@ class ApiContractTest {
                 new MetamodelController(metamodelService, mapper)).setMessageConverters(converter).build();
         exportMvc = MockMvcBuilders.standaloneSetup(
                 new RecordExportController(exports)).build();
+        checksMvc = MockMvcBuilders.standaloneSetup(
+                new DataQualityController(checks)).setMessageConverters(converter).build();
     }
 
     @Test
@@ -135,6 +150,50 @@ class ApiContractTest {
                         "attachment; filename=\"legal_entity_current.csv\""))
                 .andExpect(header().string("X-Export-Rows", "1"))
                 .andExpect(content().contentTypeCompatibleWith("text/csv"));
+    }
+
+    @Test
+    void dataQualityRuleCreateAndRunUseSnakeCase() throws Exception {
+        OffsetDateTime now = OffsetDateTime.now();
+        when(checks.createRule(any())).thenReturn(new RuleView("le_inn", "ИНН", "legal_entity",
+                "inn", "regex", "error", Map.of("pattern", "^\\d{10}$"), "проверка",
+                "active", now, now));
+        checksMvc.perform(post("/api/checks/rules")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"code\":\"le_inn\",\"name\":\"ИНН\",\"entity_code\":\"legal_entity\","
+                                + "\"attribute_code\":\"inn\",\"rule_type\":\"regex\","
+                                + "\"params\":{\"pattern\":\"^\\\\d{10}$\"}}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.entity_code").value("legal_entity"))
+                .andExpect(jsonPath("$.attribute_code").value("inn"))
+                .andExpect(jsonPath("$.rule_type").value("regex"))
+                .andExpect(jsonPath("$.params.pattern").value("^\\d{10}$"));
+
+        UUID runId = UUID.randomUUID();
+        when(checks.run(any())).thenReturn(new RunView(
+                new RunSummary(runId, "legal_entity", "completed", now, now, 2, 1, 1, 1, null),
+                List.of(new FindingView("le_inn", "ИНН", "error", "legal_entity", "LE-000001",
+                        "inn", "значение не соответствует шаблону"))));
+        checksMvc.perform(post("/api/checks/runs")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"entity_code\":\"legal_entity\"}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.run.id").value(runId.toString()))
+                .andExpect(jsonPath("$.run.records_checked").value(2))
+                .andExpect(jsonPath("$.findings[0].golden_key").value("LE-000001"))
+                .andExpect(jsonPath("$.findings[0].rule_code").value("le_inn"));
+    }
+
+    @Test
+    void dataQualityConflictsAndArchiveStatuses() throws Exception {
+        doThrow(ApiException.conflict("правило уже существует: le_inn"))
+                .when(checks).createRule(any());
+        checksMvc.perform(post("/api/checks/rules")
+                        .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isConflict());
+
+        checksMvc.perform(delete("/api/checks/rules/le_inn"))
+                .andExpect(status().isNoContent());
     }
 
     @Test

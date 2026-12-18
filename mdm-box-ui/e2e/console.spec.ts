@@ -486,12 +486,12 @@ test('навигация, заглушки и типы данных на жив�
   await page.getByRole('link', { name: 'Экспорт', exact: true }).click()
   await expect(page).toHaveURL(/\/export$/)
   await expect(page.getByRole('heading', { name: 'Экспорт', exact: true })).toBeVisible()
-  await expect(page.getByText('Раздел в разработке. API пока не реализован.', { exact: true })).toBeVisible()
+  await expect(page.getByText('Параметры выгрузки', { exact: true })).toBeVisible()
 
   await page.getByRole('link', { name: 'Проверки', exact: true }).click()
   await expect(page).toHaveURL(/\/checks$/)
   await expect(page.getByRole('heading', { name: 'Проверки', exact: true })).toBeVisible()
-  await expect(page.getByText('Раздел в разработке. API пока не реализован.', { exact: true })).toBeVisible()
+  await expect(page.getByText('Правила', { exact: true })).toBeVisible()
 
   await page.getByRole('link', { name: 'Типы данных', exact: true }).click()
   await expect(page).toHaveURL(/\/types$/)

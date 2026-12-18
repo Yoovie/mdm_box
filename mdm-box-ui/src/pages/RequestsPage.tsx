@@ -19,6 +19,7 @@ import { Panel, PanelContent, PanelDescription, PanelHeader, PanelTitle } from '
 import { ErrorAlert, Loading, SuccessAlert } from '@/components/ui/alert'
 import { cn, dateValue } from '@/lib/utils'
 import { containsMask, maskedPaths, stripMaskedValues } from '@/lib/masking'
+import { typeBadgeClassFor } from '@/lib/typeBadge'
 
 function errorText(error: unknown) { return error instanceof Error ? error.message : 'Неизвестная ошибка' }
 const resultStyles = { OK_NEW: 'success', OK_EXISTING: 'warning', REJECTED: 'destructive' } as const
@@ -98,6 +99,7 @@ function fieldsOfSharedType(code: string | null, sharedTypes: SharedType[]): Fie
 }
 
 function fieldTypeLabel(field: FieldSpec) {
+  if (field.data_type === 'composed') return 'structured'
   return field.data_type
 }
 
@@ -108,28 +110,23 @@ function fieldTypeTitle(field: FieldSpec) {
 }
 
 function typeAccent(field: FieldSpec) {
+  const badge = typeBadgeClassFor(field.data_type)
   if (field.data_type === 'composed') return {
-    card: 'border-indigo-200 border-l-4 border-l-indigo-400 bg-indigo-50/40',
-    label: 'text-indigo-950',
-    badge: 'border-indigo-200 bg-indigo-100 text-indigo-800',
-    dot: 'bg-indigo-500',
+    card: 'border-sky-200 border-l-4 border-l-sky-400 bg-sky-50/40',
+    label: 'text-sky-950',
+    badge,
+    dot: 'bg-sky-500',
   }
   if (field.data_type === 'enum') return {
-    card: 'border-amber-200 border-l-4 border-l-amber-400 bg-amber-50/30',
-    label: 'text-amber-950',
-    badge: 'border-amber-200 bg-amber-100 text-amber-800',
-    dot: 'bg-amber-500',
-  }
-  if (field.data_type === 'ref') return {
-    card: 'border-sky-200 border-l-4 border-l-sky-400 bg-sky-50/30',
-    label: 'text-sky-950',
-    badge: 'border-sky-200 bg-sky-100 text-sky-800',
-    dot: 'bg-sky-500',
+    card: 'border-emerald-200 border-l-4 border-l-emerald-400 bg-emerald-50/30',
+    label: 'text-emerald-950',
+    badge,
+    dot: 'bg-emerald-500',
   }
   return {
     card: 'border-slate-200 border-l-4 border-l-slate-400 bg-white',
     label: 'text-slate-900',
-    badge: 'border-slate-300 bg-slate-100 text-slate-700',
+    badge,
     dot: '',
   }
 }
@@ -137,13 +134,13 @@ function typeAccent(field: FieldSpec) {
 function FieldGroupLabel({ title, count, tone, icon: Icon }: {
   title: string
   count: number
-  tone: 'indigo' | 'slate'
+  tone: 'sky' | 'slate'
   icon: typeof Layers
 }) {
   return <div className="mb-2 flex items-center gap-2">
-    <Icon className={cn('h-3.5 w-3.5', tone === 'indigo' ? 'text-indigo-500' : 'text-slate-400')} />
-    <span className={cn('text-[11px] font-semibold uppercase tracking-wide', tone === 'indigo' ? 'text-indigo-700' : 'text-slate-500')}>{title}</span>
-    <span className={cn('rounded-full px-1.5 text-[10px] font-semibold', tone === 'indigo' ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-100 text-slate-600')}>{count}</span>
+    <Icon className={cn('h-3.5 w-3.5', tone === 'sky' ? 'text-sky-500' : 'text-slate-400')} />
+    <span className={cn('text-[11px] font-semibold uppercase tracking-wide', tone === 'sky' ? 'text-sky-700' : 'text-slate-500')}>{title}</span>
+    <span className={cn('rounded-full px-1.5 text-[10px] font-semibold', tone === 'sky' ? 'bg-sky-100 text-sky-700' : 'bg-slate-100 text-slate-600')}>{count}</span>
     <span className="h-px flex-1 bg-slate-200" />
   </div>
 }
@@ -302,7 +299,7 @@ function FieldEditor({ field, value, onChange, sharedTypes, enumTypes, path, dep
     const nested = fieldsOfSharedType(field.composed_type, sharedTypes)
     if (!nested.length) return <p className="text-xs text-muted-foreground">У типа {field.composed_type} нет описанных полей</p>
     const object = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
-    return <div className={cn('rounded-lg border p-3', depth === 0 ? 'border-indigo-100 bg-white/90' : 'border-slate-200 bg-slate-50/70')}>
+    return <div className={cn('rounded-lg border p-3', depth === 0 ? 'border-sky-100 bg-white/90' : 'border-slate-200 bg-slate-50/70')}>
       <FormFields fields={nested} values={object} onChange={onChange} sharedTypes={sharedTypes}
         enumTypes={enumTypes} compact path={`${path}.`} depth={depth + 1} />
     </div>
@@ -373,13 +370,13 @@ function FormFields({ fields, values, onChange, sharedTypes, enumTypes, compact 
   }
   if (!primitives.length) {
     return <div>
-      <FieldGroupLabel icon={Layers} title="Структурные атрибуты" count={structured.length} tone="indigo" />
+      <FieldGroupLabel icon={Layers} title="Структурные атрибуты" count={structured.length} tone="sky" />
       <div className={cn('grid gap-2.5', structured.length > 1 && 'md:grid-cols-2')}>{structured.map(field => card(field, false))}</div>
     </div>
   }
   return <div className="grid gap-3 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)]">
     <div>
-      <FieldGroupLabel icon={Layers} title="Структурные атрибуты" count={structured.length} tone="indigo" />
+      <FieldGroupLabel icon={Layers} title="Структурные атрибуты" count={structured.length} tone="sky" />
       <div className="space-y-2.5">{structured.map(field => card(field, false))}</div>
     </div>
     <div>
@@ -439,7 +436,7 @@ const operations = [
   { value: 'deactivate', label: 'Деактивация', icon: Archive },
 ] as const
 
-export function CreateRequestPage() {
+export function RequestsPage() {
   const queryClient = useQueryClient()
   const entities = useQuery({ queryKey: ['entities'], queryFn: api.entities })
   const sharedTypesQuery = useQuery({ queryKey: ['shared-types'], queryFn: api.sharedTypes })

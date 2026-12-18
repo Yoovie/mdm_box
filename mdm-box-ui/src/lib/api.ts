@@ -172,6 +172,55 @@ export interface CsvReport {
   failed: number
   rows: CsvRow[]
 }
+export interface DqRule {
+  code: string
+  name: string
+  entity_code: string
+  attribute_code: string | null
+  rule_type: string
+  severity: string
+  params: Record<string, unknown>
+  description: string | null
+  status: string
+  created_at: string
+  updated_at: string
+}
+export interface DqRuleInput {
+  code?: string
+  name: string
+  entity_code: string
+  attribute_code?: string | null
+  rule_type: string
+  severity: string
+  params: Record<string, unknown>
+  description?: string | null
+  status?: string
+}
+export interface DqFinding {
+  rule_code: string
+  rule_name: string
+  severity: string
+  entity_code: string
+  golden_key: string | null
+  attribute_code: string | null
+  message: string
+}
+export interface DqRunSummary {
+  id: string
+  entity_code: string | null
+  status: string
+  started_at: string
+  finished_at: string | null
+  records_checked: number
+  rules_checked: number
+  findings: number
+  errors: number
+  error_message: string | null
+}
+export interface DqRun {
+  run: DqRunSummary
+  findings: DqFinding[]
+}
 export interface OutboxEvent {
   message_id: string
   event_type: string
@@ -303,6 +352,18 @@ export const api = {
   },
   exportCsv: (entity: string, body: { status?: string; golden_keys?: string[]; mode: 'current' | 'versions' }) =>
     requestBlob(`/api/records/export/${encodeURIComponent(entity)}`, json('POST', body)),
+  dqRules: (entity?: string, status?: string) => request<DqRule[]>(
+    `/api/checks/rules?entity_code=${encodeURIComponent(entity || '')}${status ? `&status=${status}` : ''}`),
+  createDqRule: (body: DqRuleInput) => request<DqRule>('/api/checks/rules', json('POST', body)),
+  updateDqRule: (code: string, body: DqRuleInput) =>
+    request<DqRule>(`/api/checks/rules/${encodeURIComponent(code)}`, json('PUT', body)),
+  archiveDqRule: (code: string) =>
+    request<void>(`/api/checks/rules/${encodeURIComponent(code)}`, { method: 'DELETE' }),
+  runChecks: (body: { entity_code?: string; include_archived?: boolean }) =>
+    request<DqRun>('/api/checks/runs', json('POST', body)),
+  checkRuns: (entity?: string, limit = 20) => request<DqRunSummary[]>(
+    `/api/checks/runs?entity_code=${encodeURIComponent(entity || '')}&limit=${limit}`),
+  checkRun: (id: string) => request<DqRun>(`/api/checks/runs/${encodeURIComponent(id)}`),
   outbox: (entity: string, limit: number) => request<OutboxEvent[]>(
     `/api/outbox?limit=${limit}${entity ? `&entity=${encodeURIComponent(entity)}` : ''}`),
 }
