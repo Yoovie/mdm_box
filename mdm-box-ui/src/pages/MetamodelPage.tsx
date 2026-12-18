@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState, type FormEvent } from 'react'
+import { Fragment, useEffect, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, Plus, X } from 'lucide-react'
 import { api, type Attribute, type AttributeInput, type EntityVersionHistory } from '@/lib/api'
@@ -11,6 +11,7 @@ import { Badge } from '@/components/ui/badge'
 import { Empty, ErrorAlert, Loading, SuccessAlert } from '@/components/ui/alert'
 import { cn, formatDate } from '@/lib/utils'
 import { typeBadgeClassFor } from '@/lib/typeBadge'
+import { usePageState } from '@/lib/pageState'
 
 const dataTypes = ['string', 'integer', 'decimal', 'boolean', 'date', 'timestamp', 'enum', 'ref', 'composed']
 const codePattern = /^[a-z][a-z0-9_]{0,49}$/
@@ -144,10 +145,10 @@ function VersionDiff({ left, right }: { left: EntityVersionHistory; right: Entit
 }
 
 function HistoryPanel({ versions }: { versions: EntityVersionHistory[] }) {
-  const [expanded, setExpanded] = useState<number | null>(null)
-  const [compare, setCompare] = useState<number[]>([])
-  const [showDiff, setShowDiff] = useState(false)
-  useEffect(() => { setCompare([]); setExpanded(null); setShowDiff(false) }, [versions])
+  const [expanded, setExpanded] = usePageState<number | null>('metamodel.expanded', null)
+  const [compare, setCompare] = usePageState<number[]>('metamodel.compare', [])
+  const [showDiff, setShowDiff] = usePageState('metamodel.showDiff', false)
+  useEffect(() => { setCompare([]); setExpanded(null); setShowDiff(false) }, [versions, setCompare, setExpanded, setShowDiff])
   function toggleCompare(version: number) {
     setShowDiff(false)
     setCompare(prev => prev.includes(version) ? prev.filter(v => v !== version) : prev.length >= 2 ? [prev[1], version] : [...prev, version])
@@ -179,18 +180,18 @@ export function MetamodelPage() {
   const entities = useQuery({ queryKey: ['entities'], queryFn: api.entities })
   const sharedTypes = useQuery({ queryKey: ['shared-types'], queryFn: api.sharedTypes })
   const enumTypes = useQuery({ queryKey: ['enum-types'], queryFn: api.enumTypes })
-  const [selected, setSelected] = useState('')
-  const [section, setSection] = useState<'current' | 'history'>('current')
-  const [showCreate, setShowCreate] = useState(false)
-  const [showArchived, setShowArchived] = useState(false)
-  const [entityForm, setEntityForm] = useState({ code: '', name: '', keyPrefix: '' })
-  const [attributeForm, setAttributeForm] = useState(emptyAttributeForm)
-  const [editing, setEditing] = useState<{ code: string; validation: string | null } | null>(null)
-  const [localDraft, setLocalDraft] = useState<{ version: number; attributes: Attribute[] } | null>(null)
-  const [formError, setFormError] = useState('')
-  const [notice, setNotice] = useState('')
-  useEffect(() => { if (!formError) return; const id = setTimeout(() => setFormError(''), 5000); return () => clearTimeout(id) }, [formError])
-  useEffect(() => { if (!notice) return; const id = setTimeout(() => setNotice(''), 4000); return () => clearTimeout(id) }, [notice])
+  const [selected, setSelected] = usePageState('metamodel.selected', '')
+  const [section, setSection] = usePageState<'current' | 'history'>('metamodel.section', 'current')
+  const [showCreate, setShowCreate] = usePageState('metamodel.showCreate', false)
+  const [showArchived, setShowArchived] = usePageState('metamodel.showArchived', false)
+  const [entityForm, setEntityForm] = usePageState('metamodel.entityForm', { code: '', name: '', keyPrefix: '' })
+  const [attributeForm, setAttributeForm] = usePageState('metamodel.attributeForm', emptyAttributeForm)
+  const [editing, setEditing] = usePageState<{ code: string; validation: string | null } | null>('metamodel.editing', null)
+  const [localDraft, setLocalDraft] = usePageState<{ version: number; attributes: Attribute[] } | null>('metamodel.localDraft', null)
+  const [formError, setFormError] = usePageState('metamodel.formError', '')
+  const [notice, setNotice] = usePageState('metamodel.notice', '')
+  useEffect(() => { if (!formError) return; const id = setTimeout(() => setFormError(''), 5000); return () => clearTimeout(id) }, [formError, setFormError])
+  useEffect(() => { if (!notice) return; const id = setTimeout(() => setNotice(''), 4000); return () => clearTimeout(id) }, [notice, setNotice])
   const description = useQuery({ queryKey: ['entity', selected], queryFn: () => api.entity(selected), enabled: Boolean(selected) })
   const history = useQuery({
     queryKey: ['entity-versions', selected], queryFn: () => api.entityVersions(selected),
@@ -202,7 +203,7 @@ export function MetamodelPage() {
   useEffect(() => {
     if (!visibleEntities.length) { setSelected(''); return }
     if (!visibleEntities.some(entity => entity.code === selected)) setSelected(visibleEntities[0].code)
-  }, [visibleEntities, selected])
+  }, [visibleEntities, selected, setSelected])
 
   function invalidate(code?: string) {
     void queryClient.invalidateQueries({ queryKey: ['entities'] })

@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Archive, ArchiveRestore, Pencil, Plus, Trash2 } from 'lucide-react'
 import { api, type EnumType, type SharedType } from '@/lib/api'
@@ -9,6 +9,7 @@ import { Input, Label, Textarea } from '@/components/ui/input'
 import { Empty, ErrorAlert, Loading, SuccessAlert } from '@/components/ui/alert'
 import { Panel, PanelContent, PanelHeader, PanelTitle } from '@/components/ui/panel'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { usePageState } from '@/lib/pageState'
 
 function errorText(error: unknown) { return error instanceof Error ? error.message : 'Неизвестная ошибка' }
 
@@ -84,14 +85,14 @@ export function TypesPage() {
   const queryClient = useQueryClient()
   const types = useQuery({ queryKey: ['shared-types'], queryFn: api.sharedTypes })
   const enums = useQuery({ queryKey: ['enum-types'], queryFn: api.enumTypes })
-  const [showCreate, setShowCreate] = useState(false)
-  const [showEnumCreate, setShowEnumCreate] = useState(false)
-  const [editingType, setEditingType] = useState<string | null>(null)
-  const [editingEnum, setEditingEnum] = useState<string | null>(null)
-  const [form, setForm] = useState({ code: '', name: '', fields: defaultFields })
-  const [enumForm, setEnumForm] = useState({ code: '', name: '', options: '' })
-  const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
+  const [showCreate, setShowCreate] = usePageState('types.showCreate', false)
+  const [showEnumCreate, setShowEnumCreate] = usePageState('types.showEnumCreate', false)
+  const [editingType, setEditingType] = usePageState<string | null>('types.editingType', null)
+  const [editingEnum, setEditingEnum] = usePageState<string | null>('types.editingEnum', null)
+  const [form, setForm] = usePageState('types.form', { code: '', name: '', fields: defaultFields })
+  const [enumForm, setEnumForm] = usePageState('types.enumForm', { code: '', name: '', options: '' })
+  const [error, setError] = usePageState('types.error', '')
+  const [notice, setNotice] = usePageState('types.notice', '')
 
   const createType = useMutation({
     mutationFn: () => api.createSharedType({ code: form.code, name: form.name, fields: JSON.parse(form.fields) }),

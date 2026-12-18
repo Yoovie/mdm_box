@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Archive, FilePlus2, Layers, PencilLine, Plus, Type, X } from 'lucide-react'
 import {
@@ -20,6 +20,8 @@ import { ErrorAlert, Loading, SuccessAlert } from '@/components/ui/alert'
 import { cn, dateValue } from '@/lib/utils'
 import { containsMask, maskedPaths, stripMaskedValues } from '@/lib/masking'
 import { typeBadgeClassFor } from '@/lib/typeBadge'
+import { UI_SOURCE_SYSTEM } from '@/lib/source'
+import { usePageState } from '@/lib/pageState'
 
 function errorText(error: unknown) { return error instanceof Error ? error.message : 'Неизвестная ошибка' }
 const resultStyles = { OK_NEW: 'success', OK_EXISTING: 'warning', REJECTED: 'destructive' } as const
@@ -445,20 +447,19 @@ export function RequestsPage() {
   const sharedTypes = sharedTypesQuery.data ?? []
   const enumTypes = enumTypesQuery.data ?? []
 
-  const [operation, setOperation] = useState<Operation>('create')
-  const [mode, setMode] = useState<Mode>('form')
-  const [entity, setEntity] = useState('')
-  const [sourceSystem, setSourceSystem] = useState('ui')
-  const [requestId, setRequestId] = useState(`ui-${Date.now()}`)
-  const [formValues, setFormValues] = useState<Record<string, unknown>>({})
-  const [attributes, setAttributes] = useState(DEFAULT_ATTRIBUTES)
-  const [keyInput, setKeyInput] = useState('')
-  const [target, setTarget] = useState<{ entity: string; key: string } | null>(null)
-  const [edit, setEdit] = useState({ correlationId: `ui-${Date.now()}`, author: 'steward', reason: '', validFrom: '' })
-  const [formError, setFormError] = useState('')
-  const [errorStatus, setErrorStatus] = useState<number | null>(null)
-  const [outcome, setOutcome] = useState<Outcome | null>(null)
-  const initializedSnapshot = useRef('')
+  const [operation, setOperation] = usePageState<Operation>('requests.operation', 'create')
+  const [mode, setMode] = usePageState<Mode>('requests.mode', 'form')
+  const [entity, setEntity] = usePageState('requests.entity', '')
+  const [requestId, setRequestId] = usePageState('requests.requestId', () => `ui-${Date.now()}`)
+  const [formValues, setFormValues] = usePageState<Record<string, unknown>>('requests.formValues', {})
+  const [attributes, setAttributes] = usePageState('requests.attributes', DEFAULT_ATTRIBUTES)
+  const [keyInput, setKeyInput] = usePageState('requests.keyInput', '')
+  const [target, setTarget] = usePageState<{ entity: string; key: string } | null>('requests.target', null)
+  const [edit, setEdit] = usePageState('requests.edit', () => ({ author: 'steward', reason: '', validFrom: '' }))
+  const [formError, setFormError] = usePageState('requests.formError', '')
+  const [errorStatus, setErrorStatus] = usePageState<number | null>('requests.errorStatus', null)
+  const [outcome, setOutcome] = usePageState<Outcome | null>('requests.outcome', null)
+  const [initializedSnapshot, setInitializedSnapshot] = usePageState('requests.initializedSnapshot', '')
 
   const description = useQuery({ queryKey: ['entity', entity], queryFn: () => api.entity(entity), enabled: Boolean(entity) })
   const fields = (description.data?.published?.attributes ?? []).map(toField)
@@ -474,19 +475,19 @@ export function RequestsPage() {
     if (activeEntities.length) {
       setEntity(value => activeEntities.some(item => item.code === value) ? value : activeEntities[0].code)
     }
-  }, [activeEntities])
+  }, [activeEntities, setEntity])
 
   useEffect(() => {
     if (operation !== 'update' || !target || !loaded) return
     const signature = `${target.entity}/${target.key}/${loaded.version}`
-    if (initializedSnapshot.current === signature) return
-    initializedSnapshot.current = signature
+    if (initializedSnapshot === signature) return
+    setInitializedSnapshot(signature)
     const safe = stripMaskedValues(loaded.attributes)
     const values = safe && typeof safe === 'object' && !Array.isArray(safe)
       ? safe as Record<string, unknown> : {}
     setFormValues(values)
     setAttributes(JSON.stringify(values, null, 2))
-  }, [operation, target, loaded])
+  }, [operation, target, loaded, initializedSnapshot, setAttributes, setInitializedSnapshot, setFormValues])
 
   function clearFeedback() {
     setFormError('')
@@ -511,7 +512,7 @@ export function RequestsPage() {
     setEntity(next)
     setTarget(null)
     setKeyInput('')
-    initializedSnapshot.current = ''
+    setInitializedSnapshot('')
     resetEditor()
   }
 
@@ -520,16 +521,18 @@ export function RequestsPage() {
     setOperation(next)
     setTarget(null)
     setKeyInput('')
-    initializedSnapshot.current = ''
+    setInitializedSnapshot('')
     resetEditor()
-    setEdit(value => ({ ...value, correlationId: `ui-${Date.now()}`, reason: '', validFrom: '' }))
+    setRequestId(`ui-${Date.now()}`)
+    setEdit(value => ({ ...value, reason: '', validFrom: '' }))
   }
 
   function loadTarget() {
     clearFeedback()
     if (!entity) return showError(new Error('Выберите сущность'))
     if (!keyInput.trim()) return showError(new Error('Укажите golden key'))
-    initializedSnapshot.current = ''
+    setInitializedSnapshot('')
+    setRequestId(`ui-${Date.now()}`)
     setTarget({ entity, key: keyInput.trim() })
   }
 
@@ -551,7 +554,8 @@ export function RequestsPage() {
     mutationFn: (body: Parameters<typeof api.updateRecord>[2]) => api.updateRecord(target!.entity, target!.key, body),
     onSuccess: data => {
       setOutcome({ kind: 'update', data }); setFormError(''); setErrorStatus(null)
-      setEdit(value => ({ ...value, correlationId: `ui-${Date.now()}`, reason: '', validFrom: '' }))
+      setRequestId(`ui-${Date.now()}`)
+      setEdit(value => ({ ...value, reason: '', validFrom: '' }))
       invalidate()
     },
     onError: showError,
@@ -560,7 +564,8 @@ export function RequestsPage() {
     mutationFn: (body: Parameters<typeof api.deactivateRecord>[2]) => api.deactivateRecord(target!.entity, target!.key, body),
     onSuccess: data => {
       setOutcome({ kind: 'deactivate', data }); setFormError(''); setErrorStatus(null)
-      setEdit(value => ({ ...value, correlationId: `ui-${Date.now()}`, reason: '' }))
+      setRequestId(`ui-${Date.now()}`)
+      setEdit(value => ({ ...value, reason: '' }))
       invalidate()
     },
     onError: showError,
@@ -585,7 +590,7 @@ export function RequestsPage() {
 
   function submitCreate() {
     clearFeedback()
-    if (!sourceSystem.trim() || !requestId.trim() || !entity) return showError(new Error('Заполните source system, request ID и сущность'))
+    if (!requestId.trim() || !entity) return showError(new Error('Заполните request ID и сущность'))
     let parsed: Record<string, unknown>
     if (mode === 'form') {
       if (!fields.length) return showError(new Error('У сущности нет опубликованных атрибутов — используйте режим JSON или опубликуйте метамодель'))
@@ -599,14 +604,14 @@ export function RequestsPage() {
         if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object') throw new Error()
       } catch { return showError(new Error('Attributes должен быть корректным JSON-объектом')) }
     }
-    create.mutate({ source_system: sourceSystem, source_request_id: requestId, entity_code: entity, attributes: parsed })
+    create.mutate({ source_system: UI_SOURCE_SYSTEM, source_request_id: requestId, entity_code: entity, attributes: parsed })
   }
 
   function submitUpdate() {
     clearFeedback()
     if (!target || !loaded) return showError(new Error('Загрузите запись по golden key'))
     if (loaded.record_status !== 'active') return showError(new Error(`Обновление доступно только для active; текущий статус — ${loaded.record_status}`))
-    if (!sourceSystem.trim() || !edit.correlationId.trim() || !edit.author.trim()) return showError(new Error('Заполните source system, correlation ID и автора'))
+    if (!requestId.trim() || !edit.author.trim()) return showError(new Error('Заполните request ID и автора'))
     let parsed: Record<string, unknown>
     if (mode === 'form') {
       if (!fields.length) return showError(new Error('У сущности нет опубликованных атрибутов — используйте режим JSON или опубликуйте метамодель'))
@@ -624,8 +629,8 @@ export function RequestsPage() {
     if (validFrom && dateValue(validFrom) < new Date() && !edit.reason.trim()) return showError(new Error('Для исправления задним числом укажите причину изменения'))
     update.mutate({
       expected_version: loaded.version,
-      source_system: sourceSystem,
-      correlation_id: edit.correlationId,
+      source_system: UI_SOURCE_SYSTEM,
+      request_id: requestId.trim(),
       author: edit.author,
       change_reason: edit.reason,
       valid_from: validFrom,
@@ -637,12 +642,12 @@ export function RequestsPage() {
     clearFeedback()
     if (!target || !loaded) return showError(new Error('Загрузите запись по golden key'))
     if (loaded.record_status !== 'active') return showError(new Error(`Деактивация доступна только для active; текущий статус — ${loaded.record_status}`))
-    if (!sourceSystem.trim() || !edit.correlationId.trim() || !edit.author.trim() || !edit.reason.trim()) {
-      return showError(new Error('Заполните source system, correlation ID, автора и причину деактивации'))
+    if (!requestId.trim() || !edit.author.trim() || !edit.reason.trim()) {
+      return showError(new Error('Заполните request ID, автора и причину деактивации'))
     }
     deactivate.mutate({
-      source_system: sourceSystem,
-      correlation_id: edit.correlationId,
+      source_system: UI_SOURCE_SYSTEM,
+      request_id: requestId.trim(),
       author: edit.author,
       change_reason: edit.reason,
     })
@@ -687,50 +692,59 @@ export function RequestsPage() {
               <section className="shrink-0 rounded-lg border bg-white p-4 shadow-sm">
                 <SectionHeading step={1}
                   title={operation === 'create' ? 'Идентификация запроса' : 'Запись и параметры операции'}
-                  hint={operation === 'create' ? 'Источник, сущность и ключ идемпотентности' : 'Загрузите запись по golden key и заполните атрибуты операции'} />
-                {operation === 'create'
-                  ? <div className="mt-3 grid gap-3 md:grid-cols-2">
-                    <div><Label htmlFor="create-source">Source system</Label><Input id="create-source" value={sourceSystem} onChange={e => setSourceSystem(e.target.value)} /></div>
-                    <div><Label htmlFor="create-entity">Сущность</Label><Select id="create-entity" value={entity} onChange={e => selectEntity(e.target.value)}><option value="">Выберите сущность</option>{activeEntities.map(item => <option key={item.code} value={item.code}>{item.code}</option>)}</Select></div>
-                    <div className="md:col-span-2">
-                      <Label htmlFor="create-request-id">Source request ID</Label>
-                      <div className="flex gap-2">
-                        <Input id="create-request-id" className="mono flex-1" value={requestId} onChange={e => setRequestId(e.target.value)} />
-                        <Button type="button" variant="outline" className="shrink-0" onClick={() => { setRequestId(`ui-${Date.now()}`); setOutcome(null) }}>Новый request ID</Button>
-                      </div>
-                      <p className="mt-1 text-[11px] text-muted-foreground">Повторная отправка с этим же ID не создаст дубль.</p>
-                    </div>
-                  </div>
-                  : <div className="mt-3 space-y-3">
-                    <div className="grid gap-3 md:grid-cols-2">
-                      <div><Label htmlFor="request-entity">Сущность</Label><Select id="request-entity" value={entity} onChange={e => selectEntity(e.target.value)}><option value="">Выберите сущность</option>{activeEntities.map(item => <option key={item.code} value={item.code}>{item.code}</option>)}</Select></div>
+                  hint={operation === 'create' ? 'Сущность и ключ идемпотентности' : 'Загрузите запись по golden key и заполните параметры операции'} />
+                <div className="mt-3 space-y-3">
+                  {operation === 'create'
+                    ? <div className="grid gap-3 md:grid-cols-2">
+                      <div><Label htmlFor="create-entity">Сущность</Label><Select id="create-entity" value={entity} onChange={e => selectEntity(e.target.value)}><option value="">Выберите сущность</option>{activeEntities.map(item => <option key={item.code} value={item.code}>{item.code}</option>)}</Select></div>
                       <div>
-                        <Label htmlFor="request-key">Golden key</Label>
+                        <Label htmlFor="request-id">Request ID</Label>
                         <div className="flex gap-2">
-                          <Input id="request-key" className="mono flex-1" value={keyInput} onChange={e => setKeyInput(e.target.value)} placeholder={activeEntities.find(item => item.code === entity) ? `${activeEntities.find(item => item.code === entity)!.key_prefix}-000001` : 'PREFIX-000001'} />
-                          <Button type="button" variant="outline" className="shrink-0" onClick={loadTarget} disabled={recordQuery.isFetching}>Загрузить</Button>
+                          <Input id="request-id" className="mono flex-1" value={requestId} onChange={e => setRequestId(e.target.value)} />
+                          <Button type="button" variant="outline" className="shrink-0" onClick={() => { setRequestId(`ui-${Date.now()}`); setOutcome(null) }}>Новый request ID</Button>
+                        </div>
+                        <p className="mt-1 text-[11px] text-muted-foreground">Повторная отправка с этим же ID не создаст дубль.</p>
+                      </div>
+                    </div>
+                    : <>
+                      <div className="grid gap-3 md:grid-cols-2">
+                        <div><Label htmlFor="request-entity">Сущность</Label><Select id="request-entity" value={entity} onChange={e => selectEntity(e.target.value)}><option value="">Выберите сущность</option>{activeEntities.map(item => <option key={item.code} value={item.code}>{item.code}</option>)}</Select></div>
+                        <div>
+                          <Label htmlFor="request-key">Golden key</Label>
+                          <div className="flex gap-2">
+                            <Input id="request-key" className="mono flex-1" value={keyInput} onChange={e => setKeyInput(e.target.value)} placeholder={activeEntities.find(item => item.code === entity) ? `${activeEntities.find(item => item.code === entity)!.key_prefix}-000001` : 'PREFIX-000001'} />
+                            <Button type="button" variant="outline" className="shrink-0" onClick={loadTarget} disabled={recordQuery.isFetching}>Загрузить</Button>
+                          </div>
                         </div>
                       </div>
-                    </div>
-                    {target && recordQuery.isLoading && <Loading label="Загрузка записи…" />}
-                    {target && recordQuery.error && !recordQuery.isLoading && <ErrorAlert>{errorText(recordQuery.error)}</ErrorAlert>}
-                    {target && loaded && !recordQuery.error && <div className="flex flex-wrap items-center gap-2 rounded-md border bg-slate-50 px-3 py-2 text-xs">
-                      <span className="mono font-semibold">{loaded.golden_key}</span>
-                      <Badge variant={loaded.record_status === 'active' ? 'success' : 'destructive'}>{loaded.record_status}</Badge>
-                      <Badge variant="outline">текущая v{loaded.version}</Badge>
-                      {loaded.record_status !== 'active' && <span className="text-red-700">Операция недоступна для неактивной записи</span>}
-                    </div>}
-                    <div className="grid gap-3 md:grid-cols-2">
-                      <div><Label htmlFor="request-source">Source system</Label><Input id="request-source" value={sourceSystem} onChange={e => setSourceSystem(e.target.value)} /></div>
-                      <div><Label htmlFor="request-correlation">Correlation ID</Label><Input id="request-correlation" className="mono" value={edit.correlationId} onChange={e => setEdit({ ...edit, correlationId: e.target.value })} /></div>
-                      <div><Label htmlFor="request-author">Автор</Label><Input id="request-author" value={edit.author} onChange={e => setEdit({ ...edit, author: e.target.value })} /></div>
-                      {operation === 'update' && <div><Label htmlFor="request-valid-from">valid_from (необязательно)</Label><Input id="request-valid-from" type="datetime-local" value={edit.validFrom} onChange={e => setEdit({ ...edit, validFrom: e.target.value })} /></div>}
-                      <div className="md:col-span-2">
-                        <Label htmlFor="request-reason">{operation === 'update' ? 'Причина изменения' : 'Причина деактивации'}</Label>
-                        <Input id="request-reason" value={edit.reason} onChange={e => setEdit({ ...edit, reason: e.target.value })} placeholder={operation === 'update' ? 'Обязательна для исправления задним числом' : 'Например: дубль контрагента'} />
+                      <div>
+                        <Label htmlFor="request-id">Request ID</Label>
+                        <div className="flex gap-2">
+                          <Input id="request-id" className="mono flex-1" value={requestId} onChange={e => setRequestId(e.target.value)} />
+                          <Button type="button" variant="outline" className="shrink-0" onClick={() => setRequestId(`ui-${Date.now()}`)}>Новый request ID</Button>
+                        </div>
+                        <p className="mt-1 text-[11px] text-muted-foreground">Идентификатор операции для аудита и трассировки.</p>
                       </div>
-                    </div>
-                  </div>}
+                      {target && recordQuery.isLoading && <Loading label="Загрузка записи…" />}
+                      {target && recordQuery.error && !recordQuery.isLoading && <ErrorAlert>{errorText(recordQuery.error)}</ErrorAlert>}
+                      {target && loaded && !recordQuery.error && <div className="flex flex-wrap items-center gap-2 rounded-md border bg-slate-50 px-3 py-2 text-xs">
+                        <span className="mono font-semibold">{loaded.golden_key}</span>
+                        <Badge variant={loaded.record_status === 'active' ? 'success' : 'destructive'}>{loaded.record_status}</Badge>
+                        <Badge variant="outline">текущая v{loaded.version}</Badge>
+                        {loaded.record_status !== 'active' && <span className="text-red-700">Операция недоступна для неактивной записи</span>}
+                      </div>}
+                      <div className="grid gap-3 md:grid-cols-2">
+                        <div><Label htmlFor="request-author">Автор</Label><Input id="request-author" value={edit.author} onChange={e => setEdit({ ...edit, author: e.target.value })} /></div>
+                        {operation === 'update'
+                          ? <div><Label htmlFor="request-valid-from">valid_from (необязательно)</Label><Input id="request-valid-from" type="datetime-local" value={edit.validFrom} onChange={e => setEdit({ ...edit, validFrom: e.target.value })} /></div>
+                          : <div><Label htmlFor="request-reason">Причина деактивации</Label><Input id="request-reason" value={edit.reason} onChange={e => setEdit({ ...edit, reason: e.target.value })} placeholder="Например: дубль контрагента" /></div>}
+                        {operation === 'update' && <div className="md:col-span-2">
+                          <Label htmlFor="request-reason">Причина изменения</Label>
+                          <Input id="request-reason" value={edit.reason} onChange={e => setEdit({ ...edit, reason: e.target.value })} placeholder="Обязательна для исправления задним числом" />
+                        </div>}
+                      </div>
+                    </>}
+                </div>
               </section>
 
               {operation === 'deactivate'

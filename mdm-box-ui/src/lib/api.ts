@@ -151,7 +151,7 @@ export interface CreateResult {
 export interface UpdateResult { golden_key: string; version: number; entity_version: number }
 export interface DeactivateInput {
   source_system: string
-  correlation_id: string
+  request_id?: string
   author: string
   change_reason: string
 }
@@ -228,7 +228,6 @@ export interface OutboxEvent {
   entity_key: string
   entity_version: number
   source_system: string | null
-  correlation_id: string | null
   schema_version: number
   payload: Record<string, unknown>
   occurred_at: string
@@ -254,7 +253,7 @@ export interface AttributeInput {
 export interface UpdateInput {
   expected_version: number
   source_system: string
-  correlation_id: string
+  request_id?: string
   author: string
   change_reason: string
   valid_from?: string

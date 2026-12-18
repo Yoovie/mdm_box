@@ -688,7 +688,7 @@ class EndToEndTest {
 
         // 8. Обновление: версия 2, прежняя версия закрыта, current сдвинут
         UpdateRequest updateRequest = new UpdateRequest(
-                1, "erp", "update-1", "steward", "уточнение наименования", null,
+                1, "erp", null, "steward", "уточнение наименования", null,
                 Map.of("inn", "7707083893", "name_full", "ООО Ромашка Новая"));
         var updated = transactions.execute(status -> updateRecordService.handle(
                 "legal_entity", "LE-000001", updateRequest));
@@ -725,7 +725,7 @@ class EndToEndTest {
         assertEquals("LE-000001", updateEnvelope.get("entity_key"));
         assertEquals(1, updateEnvelope.get("entity_version"));
         assertEquals("erp", updateEnvelope.get("source_system"));
-        assertEquals("update-1", updateEnvelope.get("correlation_id"));
+        assertTrue(updateEnvelope.get("correlation_id").toString().matches("[0-9a-f-]{36}"));
         assertTrue(updateEnvelope.get("payload").toString().contains("ООО Ромашка Новая"));
         assertTrue(updateEnvelope.get("payload").toString().contains("7707083893"));
         assertEquals("2", jdbc.queryForObject(
@@ -761,7 +761,7 @@ class EndToEndTest {
         var deactivated = transactions.execute(status -> deactivationService.handle(
                 "legal_entity", "LE-000001",
                 new DeactivationService.DeactivateRequest(
-                        "erp", "deactivate-1", "steward", "дубль контрагента")));
+                        "erp", null, "steward", "дубль контрагента")));
         assertEquals("LE-000001", deactivated.golden_key());
         assertEquals("archived", deactivated.status());
         assertEquals(2, deactivated.version());
@@ -777,7 +777,7 @@ class EndToEndTest {
         assertEquals("legal_entity", deactivateEnvelope.get("entity_type"));
         assertEquals("LE-000001", deactivateEnvelope.get("entity_key"));
         assertEquals("erp", deactivateEnvelope.get("source_system"));
-        assertEquals("deactivate-1", deactivateEnvelope.get("correlation_id"));
+        assertTrue(deactivateEnvelope.get("correlation_id").toString().matches("[0-9a-f-]{36}"));
         JsonNode deactivatedPayload = assertOutboxSnapshot("Deactivated", 2, "archived");
         assertTrue(deactivatedPayload.get("attributes").toString().contains("ООО Ромашка Новая"));
 
@@ -786,7 +786,7 @@ class EndToEndTest {
                 transactions.executeWithoutResult(status -> deactivationService.handle(
                         "legal_entity", "LE-000001",
                         new DeactivationService.DeactivateRequest(
-                                "erp", "deactivate-2", "steward", "повтор"))));
+                                "erp", null, "steward", "повтор"))));
         assertTrue(alreadyArchived.getMessage().contains("archived"));
         assertEquals(1, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM outbox_event WHERE event_type = 'Deactivated'", Integer.class));
@@ -852,7 +852,7 @@ class EndToEndTest {
         var updateError = assertThrows(ApiException.Unprocessable.class, () ->
                 transactions.executeWithoutResult(status -> updateRecordService.handle(
                         "product", "PR-000002", new UpdateRequest(
-                                1, "erp", "ref-invalid-update", "steward", "проверка ссылки", null,
+                                1, "erp", null, "steward", "проверка ссылки", null,
                                 Map.of("product_ref", "XX-000001")))));
         assertTrue(updateError.getMessage().contains("не соответствует ref_targets"));
         var product = records.findByGoldenKey(3L, "PR-000002").orElseThrow();
@@ -903,7 +903,7 @@ class EndToEndTest {
 
         assertThrows(ApiException.class, () -> transactions.executeWithoutResult(status ->
                 updateRecordService.handle("legal_entity", "LE-000001", new UpdateRequest(
-                        1, "erp", "bad-update", "steward", "битый ИНН", null,
+                        1, "erp", null, "steward", "битый ИНН", null,
                         Map.of("inn", "123", "name_full", "ООО Ромашка")))));
 
         var after = records.findByGoldenKey(1L, "LE-000001").orElseThrow();
@@ -933,7 +933,7 @@ class EndToEndTest {
         var error = assertThrows(ApiException.Unprocessable.class, () ->
                 transactions.executeWithoutResult(status -> updateRecordService.handle(
                         "legal_entity", "LE-000001", new UpdateRequest(
-                                1, "erp", "unknown-update", "steward", "проверка схемы", null,
+                                1, "erp", null, "steward", "проверка схемы", null,
                                 Map.of("inn", "7707083893", "name_full", "ООО Ромашка",
                                         "legacy_field", "не описано в метамодели")))));
         assertTrue(error.getMessage().contains("неизвестный атрибут: legacy_field"));
@@ -954,7 +954,7 @@ class EndToEndTest {
         var before = records.findByGoldenKey(1L, "LE-000001").orElseThrow();
         String validFrom = OffsetDateTime.now().plusDays(2).toString();
         UpdateRequest request = new UpdateRequest(
-                1, "erp", "future-1", "steward", "плановое изменение", validFrom,
+                1, "erp", null, "steward", "плановое изменение", validFrom,
                 Map.of("inn", "7707083893", "name_full", "ООО Ромашка Будущая"));
 
         var updated = transactions.execute(status -> updateRecordService.handle(
@@ -983,7 +983,7 @@ class EndToEndTest {
                 "SELECT COUNT(*) FROM outbox_event WHERE event_type = 'Updated'", Integer.class));
 
         UpdateRequest urgentRequest = new UpdateRequest(
-                1, "erp", "urgent-1", "steward", "срочное изменение", null,
+                1, "erp", null, "steward", "срочное изменение", null,
                 Map.of("inn", "7707083893", "name_full", "ООО Ромашка Срочная"));
         var pendingConflict = assertThrows(ApiException.Conflict.class, () ->
                 transactions.executeWithoutResult(status -> updateRecordService.handle(
@@ -1023,7 +1023,7 @@ class EndToEndTest {
         assertEquals(1, activationEnvelope.get("entity_version"));
         assertEquals(1, activationEnvelope.get("schema_version"));
         assertEquals("erp", activationEnvelope.get("source_system"));
-        assertEquals("future-1", activationEnvelope.get("correlation_id"));
+        assertTrue(activationEnvelope.get("correlation_id").toString().matches("[0-9a-f-]{36}"));
         assertTrue(activationEnvelope.get("payload").toString().contains("ООО Ромашка Будущая"));
         assertEquals("2", jdbc.queryForObject(
                 "SELECT payload->>'version' FROM outbox_event WHERE event_type = 'Updated'",
@@ -1234,7 +1234,7 @@ class EndToEndTest {
                 Map.of("inn", "7801000005", "name_full", "АО Северный ветер")));
         transactions.executeWithoutResult(status -> updateRecordService.handle(
                 "legal_entity", "LE-000001",
-                new UpdateRequest(1, "erp", "update-1", "steward", "уточнение", null,
+                new UpdateRequest(1, "erp", null, "steward", "уточнение", null,
                         Map.of("inn", "7707083893", "name_full", "ООО Ромашка Новая"))));
 
         var current = recordExportService.export("legal_entity",
@@ -1327,7 +1327,7 @@ class EndToEndTest {
 
         transactions.executeWithoutResult(status -> deactivationService.handle(
                 "legal_entity", "LE-000002",
-                new DeactivationService.DeactivateRequest("erp", "dq-archive", "steward", "тест")));
+                new DeactivationService.DeactivateRequest("erp", null, "steward", "тест")));
         var withoutArchived = dataQualityService.run(new RunRequest("legal_entity", false));
         assertEquals(1, withoutArchived.run().recordsChecked());
         assertEquals(2, withoutArchived.run().findings());
@@ -1401,7 +1401,7 @@ class EndToEndTest {
                 Map.of("inn", "7707083893", "name_full", "ООО Ромашка")));
         String validFrom = OffsetDateTime.now().plusDays(2).toString();
         UpdateRequest future = new UpdateRequest(
-                1, "erp", "future-to-cancel", "steward", "плановое изменение", validFrom,
+                1, "erp", null, "steward", "плановое изменение", validFrom,
                 Map.of("inn", "7707083893", "name_full", "ООО Ромашка Будущая"));
         transactions.executeWithoutResult(status -> updateRecordService.handle(
                 "legal_entity", "LE-000001", future));
@@ -1419,7 +1419,7 @@ class EndToEndTest {
                 Boolean.class, record.currentVersionId()));
 
         UpdateRequest urgent = new UpdateRequest(
-                1, "erp", "urgent-after-cancel", "steward", "срочное изменение", null,
+                1, "erp", null, "steward", "срочное изменение", null,
                 Map.of("inn", "7707083893", "name_full", "ООО Ромашка Срочная"));
         var updated = transactions.execute(status -> updateRecordService.handle(
                 "legal_entity", "LE-000001", urgent));
@@ -1443,13 +1443,13 @@ class EndToEndTest {
                 Map.of("inn", "7707083893", "name_full", "ООО Ромашка Исправленная");
 
         UpdateRequest withoutReason = new UpdateRequest(
-                1, "erp", "backdated-without-reason", "steward", null, validFrom,
+                1, "erp", null, "steward", null, validFrom,
                 correctedAttributes);
         assertThrows(ApiException.class, () -> transactions.executeWithoutResult(status ->
                 updateRecordService.handle("legal_entity", "LE-000001", withoutReason)));
 
         UpdateRequest correction = new UpdateRequest(
-                1, "erp", "backdated-1", "steward", "исправление задним числом", validFrom,
+                1, "erp", null, "steward", "исправление задним числом", validFrom,
                 correctedAttributes);
         var updated = transactions.execute(status -> updateRecordService.handle(
                 "legal_entity", "LE-000001", correction));
@@ -1556,11 +1556,11 @@ class EndToEndTest {
                 Map.of("inn", "7707083893", "name_full", "Версия 1")));
         transactions.executeWithoutResult(status -> updateRecordService.handle(
                 "legal_entity", "LE-000001", new UpdateRequest(
-                        1, "erp", "history-current", "editor", "текущая версия", null,
+                        1, "erp", null, "editor", "текущая версия", null,
                         Map.of("inn", "7707083893", "name_full", "Версия 2"))));
         transactions.executeWithoutResult(status -> updateRecordService.handle(
                 "legal_entity", "LE-000001", new UpdateRequest(
-                        2, "erp", "history-future", "planner", "будущая версия",
+                        2, "erp", null, "planner", "будущая версия",
                         OffsetDateTime.now().plusDays(3).toString(),
                         Map.of("inn", "7707083893", "name_full", "Версия 3"))));
 

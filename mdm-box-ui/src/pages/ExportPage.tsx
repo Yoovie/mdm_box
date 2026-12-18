@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { type FormEvent } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { Download } from 'lucide-react'
 import { api } from '@/lib/api'
@@ -7,18 +7,19 @@ import { Button } from '@/components/ui/button'
 import { Label, Select, Textarea } from '@/components/ui/input'
 import { Panel, PanelContent, PanelDescription, PanelHeader, PanelTitle } from '@/components/ui/panel'
 import { ErrorAlert, Loading, SuccessAlert } from '@/components/ui/alert'
+import { usePageState } from '@/lib/pageState'
 
 function errorText(error: unknown) { return error instanceof Error ? error.message : 'Неизвестная ошибка' }
 
 export function ExportPage() {
   const entities = useQuery({ queryKey: ['entities'], queryFn: api.entities })
   const activeEntities = (entities.data ?? []).filter(item => item.status !== 'archived')
-  const [entity, setEntity] = useState('')
-  const [status, setStatus] = useState('')
-  const [mode, setMode] = useState<'current' | 'versions'>('current')
-  const [keys, setKeys] = useState('')
-  const [formError, setFormError] = useState('')
-  const [result, setResult] = useState('')
+  const [entity, setEntity] = usePageState('export.entity', '')
+  const [status, setStatus] = usePageState('export.status', '')
+  const [mode, setMode] = usePageState<'current' | 'versions'>('export.mode', 'current')
+  const [keys, setKeys] = usePageState('export.keys', '')
+  const [formError, setFormError] = usePageState('export.formError', '')
+  const [result, setResult] = usePageState('export.result', '')
   const selectedEntity = entity || activeEntities[0]?.code || ''
   const download = useMutation({
     mutationFn: () => api.exportCsv(selectedEntity, {

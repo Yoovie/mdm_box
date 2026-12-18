@@ -1,6 +1,7 @@
 package io.mdmbox.records.service;
 
 import java.util.Map;
+import java.util.UUID;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -24,7 +25,7 @@ import io.mdmbox.records.store.RecordRepository.RecordRow;
 @Service
 public class DeactivationService {
 
-    public record DeactivateRequest(String source_system, String correlation_id,
+    public record DeactivateRequest(String source_system, String request_id,
                                     String author, String change_reason) {}
 
     public record DeactivateResponse(String golden_key, String status, int version) {}
@@ -52,6 +53,8 @@ public class DeactivationService {
      * держит транзакцию строки и сама обрабатывает бизнес-отказы.
      */
     DeactivateResponse apply(String entityCode, String goldenKey, DeactivateRequest request) {
+        String correlationId = request.request_id() == null || request.request_id().isBlank()
+                ? UUID.randomUUID().toString() : request.request_id().trim();
         if (request == null || request.author() == null || request.author().isBlank()
                 || request.change_reason() == null || request.change_reason().isBlank()) {
             throw new ApiException("author и change_reason обязательны");
@@ -75,7 +78,7 @@ public class DeactivationService {
 
         records.updateStatus(entity.id(), record.id(), "archived");
         outbox.append("Deactivated", entity.code(), goldenKey, entityVersion.version(),
-                request.source_system(), request.correlation_id(),
+                request.source_system(), correlationId,
                 outbox.snapshot(goldenKey, current.version(), entityVersion.version(), "archived",
                         current.validFrom(), current.validTo(), attributes(current.value(), goldenKey)));
         return new DeactivateResponse(goldenKey, "archived", current.version());

@@ -208,13 +208,15 @@ curl -X POST localhost:8080/api/records/export/legal_entity \
 ```bash
 curl -X PUT localhost:8080/api/records/legal_entity/LE-000001 \
   -H 'Content-Type: application/json' \
-  -d '{"expected_version": 1, "source_system": "erp", "correlation_id": "update-1",
+  -d '{"expected_version": 1, "source_system": "erp", "request_id": "update-1",
        "author": "steward", "change_reason": "уточнение наименования",
        "attributes": {"inn": "7707083893", "name_full": "ООО Ромашка Новая"}}'
 # -> {"golden_key": "LE-000001", "version": 2, "entity_version": 1}
 ```
 
 `expected_version` обязателен: при несовпадении с текущей версией API возвращает 409.
+Необязательный `request_id` — идентификатор операции для аудита и outbox; если не передан,
+сервер генерирует UUID.
 Опциональный `valid_from` в ISO-8601 планирует будущую версию: старый valid-time
 интервал закрывается на её границе, но `current_version_id` и outbox не меняются
 до активации scheduler'ом. As-of чтение использует только valid-time интервалы.
@@ -242,12 +244,12 @@ curl -X DELETE localhost:8080/api/records/legal_entity/LE-000001/versions/2
 ```bash
 curl -X POST localhost:8080/api/records/legal_entity/LE-000001/deactivate \
   -H 'Content-Type: application/json' \
-  -d '{"source_system": "erp", "correlation_id": "deactivate-1",
+  -d '{"source_system": "erp", "request_id": "deactivate-1",
        "author": "steward", "change_reason": "дубль контрагента"}'
 # -> {"golden_key": "LE-000001", "status": "archived", "version": 2}
 ```
 
-`author` и `change_reason` обязательны. Обновление и деактивация доступны только для
+`author` и `change_reason` обязательны; `request_id` необязателен (по умолчанию UUID). Обновление и деактивация доступны только для
 записей в статусе `active`; архивная запись остаётся доступной для чтения и может
 быть целью `ref`.
 
@@ -273,7 +275,7 @@ curl localhost:8080/api/records/legal_entity/LE-000001/versions
 6. **События** Created/Updated/Deactivated лежат в `outbox_event` (конверт по ADR-007).
 Payload всегда содержит полный снапшот: `golden_key`, `version`, `entity_version`,
 `record_status`, `valid_from`, `valid_to`, `attributes`.
-Read-only лента доступна с фильтром и лимитом (1–500, по умолчанию 100):
+Поле `correlation_id` в конверте и `record_version` заполняется из `request_id` операции: для create-request — `source_request_id`, для update/deactivate — `request_id` (или UUID, если он не передан), для CSV — `file:row`. Read-only лента доступна с фильтром и лимитом (1–500, по умолчанию 100):
 
 ```bash
 curl 'localhost:8080/api/outbox?entity=legal_entity&limit=100'

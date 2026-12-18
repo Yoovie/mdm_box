@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Archive, PencilLine, Play, Plus, X } from 'lucide-react'
 import { api, type DqFinding, type DqRule, type DqRuleInput, type DqRun } from '@/lib/api'
@@ -9,6 +9,7 @@ import { Input, Label, Select, Textarea } from '@/components/ui/input'
 import { Panel, PanelContent, PanelDescription, PanelHeader, PanelTitle } from '@/components/ui/panel'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Empty, ErrorAlert, Loading, SuccessAlert } from '@/components/ui/alert'
+import { usePageState } from '@/lib/pageState'
 
 function errorText(error: unknown) { return error instanceof Error ? error.message : 'Неизвестная ошибка' }
 
@@ -46,19 +47,19 @@ export function ChecksPage() {
   const queryClient = useQueryClient()
   const entities = useQuery({ queryKey: ['entities'], queryFn: api.entities })
   const activeEntities = (entities.data ?? []).filter(item => item.status !== 'archived')
-  const [rulesEntity, setRulesEntity] = useState('')
+  const [rulesEntity, setRulesEntity] = usePageState('checks.rulesEntity', '')
   const selectedEntity = rulesEntity || activeEntities[0]?.code || ''
 
-  const [formOpen, setFormOpen] = useState(false)
-  const [editingCode, setEditingCode] = useState<string | null>(null)
-  const [form, setForm] = useState<RuleForm>(emptyForm)
-  const [formError, setFormError] = useState('')
+  const [formOpen, setFormOpen] = usePageState('checks.formOpen', false)
+  const [editingCode, setEditingCode] = usePageState<string | null>('checks.editingCode', null)
+  const [form, setForm] = usePageState<RuleForm>('checks.form', emptyForm)
+  const [formError, setFormError] = usePageState('checks.formError', '')
 
-  const [runEntity, setRunEntity] = useState('')
-  const [includeArchived, setIncludeArchived] = useState(false)
-  const [runResult, setRunResult] = useState<DqRun | null>(null)
-  const [viewedRun, setViewedRun] = useState<DqRun | null>(null)
-  const [runError, setRunError] = useState('')
+  const [runEntity, setRunEntity] = usePageState('checks.runEntity', '')
+  const [includeArchived, setIncludeArchived] = usePageState('checks.includeArchived', false)
+  const [runResult, setRunResult] = usePageState<DqRun | null>('checks.runResult', null)
+  const [viewedRun, setViewedRun] = usePageState<DqRun | null>('checks.viewedRun', null)
+  const [runError, setRunError] = usePageState('checks.runError', '')
 
   const description = useQuery({
     queryKey: ['entity', selectedEntity],

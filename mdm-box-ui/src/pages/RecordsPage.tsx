@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, type FormEvent } from 'react'
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Search } from 'lucide-react'
 import { api, ApiError, type RecordData, type RecordVersionData } from '@/lib/api'
@@ -12,6 +12,8 @@ import { Badge } from '@/components/ui/badge'
 import { Empty, ErrorAlert, Loading, SuccessAlert } from '@/components/ui/alert'
 import { cn } from '@/lib/utils'
 import { containsMask, maskedPaths, stripMaskedValues } from '@/lib/masking'
+import { UI_SOURCE_SYSTEM } from '@/lib/source'
+import { usePageState } from '@/lib/pageState'
 
 function errorText(error: unknown) { return error instanceof Error ? error.message : 'Неизвестная ошибка' }
 function valueText(value: unknown) { return typeof value === 'object' ? JSON.stringify(value) : String(value ?? '—') }
@@ -20,25 +22,26 @@ export function RecordsPage() {
   const queryClient = useQueryClient()
   const entities = useQuery({ queryKey: ['entities'], queryFn: api.entities })
   const activeEntities = (entities.data ?? []).filter(item => item.status !== 'archived')
-  const [entity, setEntity] = useState('')
-  const [goldenKey, setGoldenKey] = useState('')
-  const [search, setSearch] = useState<{ entity: string; key: string } | null>(null)
-  const [status, setStatus] = useState('')
-  const [pageSize, setPageSize] = useState(50)
-  const [filterInputs, setFilterInputs] = useState<Record<string, string>>({})
-  const [filters, setFilters] = useState<Record<string, string>>({})
-  const [columnSelection, setColumnSelection] = useState<{ entity: string; codes: string[] } | null>(null)
-  const [selectedTimelineVersion, setSelectedTimelineVersion] = useState<number | null>(null)
-  const [mode, setMode] = useState<'current' | 'asOf'>('current')
-  const [asOf, setAsOf] = useState('')
-  const [attributes, setAttributes] = useState('{}')
-  const [edit, setEdit] = useState({ sourceSystem: 'ui', correlationId: `ui-${Date.now()}`, author: 'steward', reason: '', validFrom: '' })
-  const [formError, setFormError] = useState('')
-  const [notice, setNotice] = useState('')
+  const [entity, setEntity] = usePageState('records.entity', '')
+  const [goldenKey, setGoldenKey] = usePageState('records.goldenKey', '')
+  const [search, setSearch] = usePageState<{ entity: string; key: string } | null>('records.search', null)
+  const [status, setStatus] = usePageState('records.status', '')
+  const [pageSize, setPageSize] = usePageState('records.pageSize', 50)
+  const [filterInputs, setFilterInputs] = usePageState<Record<string, string>>('records.filterInputs', {})
+  const [filters, setFilters] = usePageState<Record<string, string>>('records.filters', {})
+  const [columnSelection, setColumnSelection] = usePageState<{ entity: string; codes: string[] } | null>('records.columnSelection', null)
+  const [selectedTimelineVersion, setSelectedTimelineVersion] = usePageState<number | null>('records.selectedTimelineVersion', null)
+  const [mode, setMode] = usePageState<'current' | 'asOf'>('records.mode', 'current')
+  const [asOf, setAsOf] = usePageState('records.asOf', '')
+  const [attributes, setAttributes] = usePageState('records.attributes', '{}')
+  const [attributesSignature, setAttributesSignature] = usePageState('records.attributesSignature', '')
+  const [edit, setEdit] = usePageState('records.edit', () => ({ author: 'steward', reason: '', validFrom: '' }))
+  const [formError, setFormError] = usePageState('records.formError', '')
+  const [notice, setNotice] = usePageState('records.notice', '')
 
   useEffect(() => {
     if (activeEntities.length) setEntity(value => activeEntities.some(item => item.code === value) ? value : activeEntities[0].code)
-  }, [activeEntities])
+  }, [activeEntities, setEntity])
 
   const description = useQuery({ queryKey: ['entity', entity], queryFn: () => api.entity(entity), enabled: Boolean(entity) })
   const schemaAttributes = description.data?.published?.attributes || []
@@ -66,9 +69,12 @@ export function RecordsPage() {
   const masked = current.data ? maskedPaths(current.data.attributes) : []
   useEffect(() => {
     if (!current.data) return
+    const signature = `${search?.entity}/${search?.key}/${current.data.version}`
+    if (attributesSignature === signature) return
+    setAttributesSignature(signature)
     const safe = stripMaskedValues(current.data.attributes)
     setAttributes(JSON.stringify(safe && typeof safe === 'object' && !Array.isArray(safe) ? safe : {}, null, 2))
-  }, [current.data])
+  }, [current.data, search?.entity, search?.key, attributesSignature, setAttributes, setAttributesSignature])
 
   function invalidate() {
     void queryClient.invalidateQueries({ queryKey: ['records'] })
@@ -79,7 +85,7 @@ export function RecordsPage() {
   }
   const update = useMutation({
     mutationFn: (body: Parameters<typeof api.updateRecord>[2]) => api.updateRecord(search!.entity, search!.key, body),
-    onSuccess: result => { setNotice(`Сохранена версия ${result.version}`); setFormError(''); setEdit(value => ({ ...value, correlationId: `ui-${Date.now()}`, reason: '', validFrom: '' })); invalidate() },
+    onSuccess: result => { setNotice(`Сохранена версия ${result.version}`); setFormError(''); setEdit(value => ({ ...value, reason: '', validFrom: '' })); invalidate() },
     onError: error => { setFormError(errorText(error)); setNotice('') },
   })
   const cancel = useMutation({
@@ -120,10 +126,10 @@ export function RecordsPage() {
       if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object') throw new Error()
     } catch { return setFormError('Attributes должен быть JSON-объектом') }
     if (containsMask(parsed)) return setFormError('Значение *** — это маска чтения. Заполните скрытые поля заново, чтобы не перезаписать данные.')
-    if (!edit.sourceSystem.trim() || !edit.correlationId.trim() || !edit.author.trim()) return setFormError('Заполните source system, correlation ID и автора')
+    if (!edit.author.trim()) return setFormError('Заполните автора')
     const validFrom = edit.validFrom ? new Date(edit.validFrom).toISOString() : undefined
     if (validFrom && dateValue(validFrom) < new Date() && !edit.reason.trim()) return setFormError('Для исправления задним числом укажите причину изменения')
-    update.mutate({ expected_version: current.data.version, source_system: edit.sourceSystem, correlation_id: edit.correlationId, author: edit.author, change_reason: edit.reason, valid_from: validFrom, attributes: parsed })
+    update.mutate({ expected_version: current.data.version, source_system: UI_SOURCE_SYSTEM, author: edit.author, change_reason: edit.reason, valid_from: validFrom, attributes: parsed })
   }
 
   const displayed = mode === 'current' ? current.data : asOfQuery.data
@@ -177,7 +183,7 @@ export function RecordsPage() {
               <strong>Скрыто политикой маскирования:</strong> {masked.join(', ')}. Значения не загружены из API — заполните их заново, иначе они не попадут в новую версию.
             </div>}
             <div><Label htmlFor="record-attributes">Attributes JSON</Label><Textarea id="record-attributes" className="min-h-44" value={attributes} onChange={event => setAttributes(event.target.value)} /></div>
-            <div className="grid grid-cols-2 gap-3"><div><Label htmlFor="edit-source">Source system</Label><Input id="edit-source" value={edit.sourceSystem} onChange={event => setEdit({ ...edit, sourceSystem: event.target.value })} /></div><div><Label htmlFor="edit-correlation">Correlation ID</Label><Input id="edit-correlation" className="mono" value={edit.correlationId} onChange={event => setEdit({ ...edit, correlationId: event.target.value })} /></div>
+            <div className="grid grid-cols-2 gap-3">
               <div><Label htmlFor="edit-author">Автор</Label><Input id="edit-author" value={edit.author} onChange={event => setEdit({ ...edit, author: event.target.value })} /></div><div><Label htmlFor="edit-valid-from">valid_from (необязательно)</Label><Input id="edit-valid-from" type="datetime-local" value={edit.validFrom} onChange={event => setEdit({ ...edit, validFrom: event.target.value })} /></div></div>
             <div><Label htmlFor="edit-reason">Причина изменения</Label><Input id="edit-reason" value={edit.reason} onChange={event => setEdit({ ...edit, reason: event.target.value })} placeholder="Обязательна для исправления задним числом" /></div>
             <div className="flex items-center justify-between"><span className="mono text-xs text-muted-foreground">expected_version = {current.data.version}</span><Button type="submit" disabled={update.isPending}>{update.isPending ? 'Сохранение…' : 'Сохранить новую версию'}</Button></div>

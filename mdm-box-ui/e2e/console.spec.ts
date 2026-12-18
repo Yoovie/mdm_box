@@ -38,7 +38,6 @@ test('полный сценарий MDM на живом бэкенде', async (
   const phoneType = `ui_phone_${runId}`
   const entityPrefix = prefixFor('U', runId)
   const targetPrefix = prefixFor('T', runId)
-  const sourceSystem = 'e2e-ui'
   const requestId = `e2e-create-${runId}`
   const attributes = {
     external_id: 'E2E001', display_name: 'Исходное наименование',
@@ -182,8 +181,7 @@ test('полный сценарий MDM на живом бэкенде', async (
 
   await page.getByRole('link', { name: 'Запросы', exact: true }).click()
   await page.getByRole('button', { name: 'JSON', exact: true }).click()
-  await page.getByLabel('Source system', { exact: true }).fill(sourceSystem)
-  await page.getByLabel('Source request ID').fill(requestId)
+  await page.getByLabel('Request ID', { exact: true }).fill(requestId)
   await page.getByLabel('Сущность', { exact: true }).selectOption(entityCode)
   await page.getByLabel('Attributes JSON', { exact: true }).fill(JSON.stringify(attributes, null, 2))
   await page.getByRole('button', { name: 'Выполнить create-request' }).click()
@@ -283,7 +281,6 @@ test('полный сценарий MDM на живом бэкенде', async (
   await expect(page.getByText('текущая v3', { exact: true })).toBeVisible()
   await expect(page.getByLabel('Внешний идентификатор', { exact: true })).toHaveValue('E2E001')
   await page.getByLabel('Полное наименование', { exact: true }).fill('Изменено через запросы')
-  await page.getByLabel('Correlation ID', { exact: true }).fill(`ui-update-${runId}`)
   await page.getByLabel('Причина изменения', { exact: true }).fill('Изменение через раздел запросов')
   await page.getByRole('button', { name: 'Сохранить новую версию' }).click()
   await expect(page.getByText('Сохранена версия 4', { exact: true })).toBeVisible()
@@ -293,7 +290,6 @@ test('полный сценарий MDM на живом бэкенде', async (
   await page.getByLabel('Golden key', { exact: true }).fill(goldenKey)
   await page.getByRole('button', { name: 'Загрузить', exact: true }).click()
   await expect(page.getByText('текущая v4', { exact: true })).toBeVisible()
-  await page.getByLabel('Correlation ID', { exact: true }).fill(`ui-deactivate-${runId}`)
   await page.getByLabel('Причина деактивации', { exact: true }).fill('Дубль контрагента')
   await page.getByRole('button', { name: 'Деактивировать запись', exact: true }).click()
   await expect(page.getByText('Запись деактивирована', { exact: true })).toBeVisible()
@@ -400,7 +396,7 @@ test('keyset-список, фильтр и история одним запро�
   }
   response = await page.request.put(`${backend}/api/records/${entityCode}/${firstGoldenKey}`, {
     data: {
-      expected_version: 1, source_system: 'e2e-list', correlation_id: `current-${runId}`,
+      expected_version: 1, source_system: 'e2e-list',
       author: 'editor', change_reason: 'Текущая версия',
       attributes: { inn: '1000000000', name_full: 'Текущее наименование' },
     },
@@ -408,7 +404,7 @@ test('keyset-список, фильтр и история одним запро�
   expect(response.status()).toBe(200)
   response = await page.request.put(`${backend}/api/records/${entityCode}/${firstGoldenKey}`, {
     data: {
-      expected_version: 2, source_system: 'e2e-list', correlation_id: `future-${runId}`,
+      expected_version: 2, source_system: 'e2e-list',
       author: 'planner', change_reason: 'Будущая версия',
       valid_from: new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString(),
       attributes: { inn: '1000000000', name_full: 'Будущее наименование' },

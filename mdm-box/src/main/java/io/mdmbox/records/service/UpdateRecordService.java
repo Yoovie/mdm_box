@@ -5,6 +5,7 @@ import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -23,7 +24,7 @@ import io.mdmbox.records.store.RecordRepository.RecordRow;
 @Service
 public class UpdateRecordService {
 
-    public record UpdateRequest(int expected_version, String source_system, String correlation_id,
+    public record UpdateRequest(int expected_version, String source_system, String request_id,
                                 String author, String change_reason, String valid_from,
                                 Map<String, Object> attributes) {}
 
@@ -56,6 +57,8 @@ public class UpdateRecordService {
      * как обработать бизнес-ошибку, не помечая её rollback-only.
      */
     UpdateResponse apply(String entityCode, String goldenKey, UpdateRequest request) {
+        String correlationId = request.request_id() == null || request.request_id().isBlank()
+                ? UUID.randomUUID().toString() : request.request_id().trim();
         EntityRow entity = metamodel.findEntityByCode(entityCode)
                 .orElseThrow(() -> ApiException.notFound("сущность " + entityCode));
         RecordRow record = records.findByGoldenKeyForUpdate(entity.id(), goldenKey)
@@ -102,13 +105,13 @@ public class UpdateRecordService {
         records.closeVersion(entity.id(), current.id(), validFrom);
         long versionId = records.insertVersion(entity.id(), record.id(), published.id(),
                 nextVersion, toJson(request.attributes()), request.author(), request.change_reason(),
-                validFrom, request.source_system(), request.correlation_id());
+                validFrom, request.source_system(), correlationId);
         if (!future) {
             records.updateCurrentVersion(entity.id(), record.id(), versionId);
             RecordRepository.VersionRow inserted = records.findVersionById(entity.id(), versionId)
                     .orElseThrow(() -> new IllegalStateException("не найдена созданная версия записи"));
             outbox.append("Updated", entity.code(), goldenKey, published.version(),
-                    request.source_system(), request.correlation_id(),
+                    request.source_system(), correlationId,
                     outbox.snapshot(goldenKey, nextVersion, published.version(), record.status(),
                             inserted.validFrom(), inserted.validTo(), request.attributes()));
         }
