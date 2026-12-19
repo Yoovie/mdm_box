@@ -70,7 +70,7 @@ public class DataQualityService {
             "required", "regex", "length", "range", "unique", "ref_exists", "freshness");
     private static final Set<String> SEVERITIES = Set.of("error", "warning");
     private static final Set<String> STATUSES = Set.of("active", "archived");
-    private static final Pattern CODE = Pattern.compile("^[a-z][a-z0-9_]{1,62}$");
+    private static final Pattern CODE = Pattern.compile("^[A-Za-z][A-Za-z0-9_]{1,62}$");
     private static final int PAGE_SIZE = 500;
 
     private final ObjectMapper mapper;

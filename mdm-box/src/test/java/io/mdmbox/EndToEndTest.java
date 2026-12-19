@@ -1062,9 +1062,9 @@ class EndToEndTest {
         assertEquals("OK_NEW", report.rows().get(0).result());
         assertEquals("OK_EXISTING", report.rows().get(1).result());
         assertEquals("REJECTED", report.rows().get(2).result());
-        assertEquals("catalog.csv:1", report.rows().get(0).source_request_id());
-        assertEquals("catalog.csv:2", report.rows().get(1).source_request_id());
-        assertEquals("catalog.csv:3", report.rows().get(2).source_request_id());
+        assertTrue(report.rows().get(0).source_request_id().matches("catalog\\.csv:1:[0-9a-f]{16}"));
+        assertTrue(report.rows().get(1).source_request_id().matches("catalog\\.csv:2:[0-9a-f]{16}"));
+        assertTrue(report.rows().get(2).source_request_id().matches("catalog\\.csv:3:[0-9a-f]{16}"));
         assertEquals(report.rows().get(0).golden_key(), report.rows().get(1).golden_key());
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM record", Integer.class));
         assertEquals(3, jdbc.queryForObject("SELECT COUNT(*) FROM create_request_log", Integer.class));
@@ -1080,6 +1080,21 @@ class EndToEndTest {
         assertEquals(3, jdbc.queryForObject("SELECT COUNT(*) FROM create_request_log", Integer.class));
         assertEquals(1, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM outbox_event WHERE event_type = 'Created'", Integer.class));
+
+        String fixedCsv = """
+                inn,name_full
+                7707083893,"ООО, Ромашка"
+                7707083893,Дубль
+                7707083894,Исправленный
+                """;
+        MockMultipartFile fixedFile = new MockMultipartFile(
+                "file", "catalog.csv", "text/csv", fixedCsv.getBytes(StandardCharsets.UTF_8));
+        var fixed = csvImportService.importCsv(fixedFile, "erp", "legal_entity");
+        assertEquals(3, fixed.succeeded());
+        assertEquals(0, fixed.rejected());
+        assertEquals("OK_NEW", fixed.rows().get(2).result());
+        assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM record", Integer.class));
+        assertEquals(4, jdbc.queryForObject("SELECT COUNT(*) FROM create_request_log", Integer.class));
     }
 
     @Test

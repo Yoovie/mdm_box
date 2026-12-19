@@ -8,12 +8,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.regex.PatternSyntaxException;
 
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import io.mdmbox.common.ApiException;
@@ -580,7 +582,37 @@ public class MetamodelService {
                 throw new ApiException("structured type в архиве, использовать нельзя: " + spec.composedType());
             }
         }
+        validateValidation(spec);
         validateMasking(spec);
+    }
+
+    private void validateValidation(AttributeSpec spec) {
+        String validation = spec.validation();
+        if (validation == null || validation.isBlank()) {
+            return;
+        }
+        JsonNode node;
+        try {
+            node = mapper.readTree(validation);
+        } catch (Exception e) {
+            throw new ApiException("битый JSON validation у атрибута " + spec.code());
+        }
+        if (node == null || !node.isObject()) {
+            throw new ApiException("validation атрибута " + spec.code() + " должен быть JSON-объектом");
+        }
+        JsonNode regex = node.get("regex");
+        if (regex == null || regex.isNull()) {
+            return;
+        }
+        if (!regex.isTextual() || regex.asText().isBlank()) {
+            throw new ApiException("validation.regex атрибута " + spec.code() + " должен быть непустой строкой");
+        }
+        try {
+            Pattern.compile(regex.asText());
+        } catch (PatternSyntaxException e) {
+            throw new ApiException("некорректный validation.regex у атрибута " + spec.code()
+                    + ": " + e.getDescription());
+        }
     }
 
     private void validateMasking(AttributeSpec spec) {

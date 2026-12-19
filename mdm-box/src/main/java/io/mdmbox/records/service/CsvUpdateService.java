@@ -120,7 +120,7 @@ public class CsvUpdateService {
                                          String changeReason, String filename, int rowNumber,
                                          List<String> header, int keyIndex, List<String> row,
                                          Map<String, AttributeRow> schema) {
-        String requestId = filename + ":" + rowNumber;
+        String requestId = CsvRequestIds.rowId(filename, rowNumber, header, row);
         if (row.size() != header.size()) {
             return new CsvUpdateRowResult(rowNumber, requestId, "ERROR", null, null,
                     List.of("ожидалось %d колонок, получено %d"

@@ -144,7 +144,7 @@ curl -X POST localhost:8080/api/records/import/csv \
 ```
 
 Первая строка CSV — коды атрибутов. Каждая строка получает
-`source_request_id = имя_файла:номер_строки`; повтор файла не создаёт дубли.
+`source_request_id = имя_файла:номер_строки:<хэш заголовка и значений строки>`; повтор того же файла не создаёт дубли, а изменённая строка с тем же именем файла получает новый идентификатор и обрабатывается заново.
 Импорт выполняется чанками по `mdm.import.csv.chunk-size` строк (по умолчанию 500)
 и возвращает построчный отчёт `OK_NEW / OK_EXISTING / REJECTED / ERROR`.
 
@@ -275,7 +275,7 @@ curl localhost:8080/api/records/legal_entity/LE-000001/versions
 6. **События** Created/Updated/Deactivated лежат в `outbox_event` (конверт по ADR-007).
 Payload всегда содержит полный снапшот: `golden_key`, `version`, `entity_version`,
 `record_status`, `valid_from`, `valid_to`, `attributes`.
-Поле `correlation_id` в конверте и `record_version` заполняется из `request_id` операции: для create-request — `source_request_id`, для update/deactivate — `request_id` (или UUID, если он не передан), для CSV — `file:row`. Read-only лента доступна с фильтром и лимитом (1–500, по умолчанию 100):
+Поле `correlation_id` в конверте и `record_version` заполняется из `request_id` операции: для create-request — `source_request_id`, для update/deactivate — `request_id` (или UUID, если он не передан), для CSV — `file:row:hash`. Read-only лента доступна с фильтром и лимитом (1–500, по умолчанию 100):
 
 ```bash
 curl 'localhost:8080/api/outbox?entity=legal_entity&limit=100'

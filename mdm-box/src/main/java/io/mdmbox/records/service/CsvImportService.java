@@ -38,7 +38,7 @@ public class CsvImportService {
     public record CsvRowResult(int row, String source_request_id, String result,
                                String golden_key, List<String> errors) {}
 
-    private record CsvRow(int number, Map<String, Object> attributes) {}
+    private record CsvRow(int number, String requestId, Map<String, Object> attributes) {}
 
     private final CsvValues csvValues;
     private final CreateRequestService createRequests;
@@ -80,19 +80,20 @@ public class CsvImportService {
             List<String> values;
             while ((values = parser.readRow()) != null) {
                 rowNumber++;
+                String requestId = CsvRequestIds.rowId(filename, rowNumber, header, values);
                 if (values.size() != header.size()) {
-                    report.add(errorRow(filename, rowNumber, "ожидалось %d колонок, получено %d"
+                    report.add(errorRow(requestId, rowNumber, "ожидалось %d колонок, получено %d"
                             .formatted(header.size(), values.size())));
                     continue;
                 }
-                chunk.add(new CsvRow(rowNumber, attributesOf(header, values, schema)));
+                chunk.add(new CsvRow(rowNumber, requestId, attributesOf(header, values, schema)));
                 if (chunk.size() == chunkSize) {
-                    importChunk(chunk, filename, sourceSystem, entityCode, report);
+                    importChunk(chunk, sourceSystem, entityCode, report);
                     chunk.clear();
                 }
             }
             if (!chunk.isEmpty()) {
-                importChunk(chunk, filename, sourceSystem, entityCode, report);
+                importChunk(chunk, sourceSystem, entityCode, report);
             }
         } catch (IOException e) {
             throw new ApiException("не удалось прочитать CSV: " + e.getMessage());
@@ -104,16 +105,15 @@ public class CsvImportService {
                 rejected, failed, report);
     }
 
-    private void importChunk(List<CsvRow> chunk, String filename, String sourceSystem,
+    private void importChunk(List<CsvRow> chunk, String sourceSystem,
                              String entityCode, List<CsvRowResult> report) {
         try {
             List<CsvRowResult> results = transactions.execute(status -> {
                 List<CsvRowResult> chunkResults = new ArrayList<>();
                 for (CsvRow row : chunk) {
-                    String requestId = filename + ":" + row.number();
                     CreateResponse response = createRequests.handle(new CreateRequest(
-                            sourceSystem, requestId, entityCode, row.attributes()));
-                    chunkResults.add(new CsvRowResult(row.number(), requestId, response.result(),
+                            sourceSystem, row.requestId(), entityCode, row.attributes()));
+                    chunkResults.add(new CsvRowResult(row.number(), row.requestId(), response.result(),
                             response.golden_key(), response.errors()));
                 }
                 return chunkResults;
@@ -121,7 +121,7 @@ public class CsvImportService {
             report.addAll(results);
         } catch (RuntimeException e) {
             for (CsvRow row : chunk) {
-                report.add(errorRow(filename, row.number(), "чанк откачен: " + e.getMessage()));
+                report.add(errorRow(row.requestId(), row.number(), "чанк откачен: " + e.getMessage()));
             }
         }
     }
@@ -150,8 +150,8 @@ public class CsvImportService {
         }
     }
 
-    private CsvRowResult errorRow(String filename, int rowNumber, String message) {
-        return new CsvRowResult(rowNumber, filename + ":" + rowNumber, "ERROR", null, List.of(message));
+    private CsvRowResult errorRow(String requestId, int rowNumber, String message) {
+        return new CsvRowResult(rowNumber, requestId, "ERROR", null, List.of(message));
     }
 
     private int countResults(List<CsvRowResult> report, String result) {

@@ -99,7 +99,7 @@ public class CsvDeactivationService {
     private CsvDeactivationRowResult importRow(EntityRow entity, String sourceSystem, String author,
                                                String changeReason, String filename, int rowNumber,
                                                List<String> header, int keyIndex, List<String> row) {
-        String requestId = filename + ":" + rowNumber;
+        String requestId = CsvRequestIds.rowId(filename, rowNumber, header, row);
         if (row.size() != header.size()) {
             return new CsvDeactivationRowResult(rowNumber, requestId, "ERROR", null, null,
                     List.of("ожидалось %d колонок, получено %d"

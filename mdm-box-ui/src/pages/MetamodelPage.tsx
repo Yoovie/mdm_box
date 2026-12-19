@@ -17,12 +17,24 @@ const dataTypes = ['string', 'integer', 'decimal', 'boolean', 'date', 'timestamp
 const codePattern = /^[a-z][a-z0-9_]{0,49}$/
 const emptyAttributeForm = () => ({
   code: '', name: '', dataType: 'string', enumType: '', refTargets: [] as string[],
-  composedType: '', required: false, matchKey: false, unique: false, multiple: false,
+  composedType: '', regex: '', required: false, matchKey: false, unique: false, multiple: false,
   maskingPolicy: 'none', maskingFields: [] as string[],
 })
+const regexDataTypes = ['string', 'date', 'timestamp', 'enum', 'ref']
 
 function errorText(error: unknown) { return error instanceof Error ? error.message : 'Неизвестная ошибка' }
-function hasChecks(attribute: Attribute) { return Boolean(attribute.validation?.trim()) }
+function validationRegex(value: string | null): string {
+  const validation = validationObjectOf(value)
+  if (typeof validation.regex === 'string' && validation.regex.trim()) return validation.regex.trim()
+  const rules = Array.isArray(validation.rules) ? validation.rules : []
+  for (const raw of rules) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
+    const rule = raw as Record<string, unknown>
+    if (rule.type === 'regex' && typeof rule.pattern === 'string' && rule.pattern.trim()) return rule.pattern.trim()
+  }
+  return ''
+}
+function hasChecks(attribute: Attribute) { return Boolean(validationRegex(attribute.validation)) }
 function typeLabel(attribute: Pick<Attribute, 'data_type' | 'enum_type' | 'composed_type' | 'ref_targets'>) {
   if (attribute.data_type === 'enum') return attribute.enum_type ?? '—'
   if (attribute.data_type === 'composed') return attribute.composed_type ?? '—'
@@ -68,6 +80,17 @@ function maskingLabel(attribute: Attribute) {
   }
   return 'Нет'
 }
+function validationObjectOf(value: string | null): Record<string, unknown> {
+  if (!value) return {}
+  try {
+    const parsed: unknown = JSON.parse(value)
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {}
+  } catch { return {} }
+}
+function validationSummary(value: string | null): string {
+  const regex = validationRegex(value)
+  return regex ? `Проверка формата: ${regex}` : 'Проверка формата не задана'
+}
 function validationOf(value: string | null): AttributeInput['validation'] {
   if (!value) return null
   const parsed: unknown = JSON.parse(value)
@@ -85,7 +108,8 @@ function AttributesTable({ attributes, onEdit, onDelete, deletePending = false }
   const editable = Boolean(onEdit && onDelete)
   return <Table><TableHeader><TableRow>
     <TableHead>Код</TableHead><TableHead>Тип</TableHead><TableHead>Обязательность</TableHead>
-    <TableHead>Множественность</TableHead><TableHead>Маскирование</TableHead><TableHead>Проверки</TableHead>
+    <TableHead>Множественность</TableHead><TableHead>Маскирование</TableHead>
+    <TableHead title="Правила валидации из метамодели: regex, checksum и т.п.">Валидация</TableHead>
     {editable && <TableHead>Действия</TableHead>}
   </TableRow></TableHeader><TableBody>{attributes.map(attribute => <TableRow key={attribute.code}>
     <TableCell><div className="mono font-semibold">{attribute.code}</div><div className="text-xs text-muted-foreground">{attribute.name}</div></TableCell>
@@ -93,7 +117,7 @@ function AttributesTable({ attributes, onEdit, onDelete, deletePending = false }
     <TableCell><BoolMark value={attribute.required} /></TableCell>
     <TableCell><BoolMark value={attribute.multiple} /></TableCell>
     <TableCell title={maskingLabel(attribute)}><BoolMark value={['full', 'partial'].includes(attribute.masking_policy)} /></TableCell>
-    <TableCell><BoolMark value={hasChecks(attribute)} /></TableCell>
+    <TableCell title={validationSummary(attribute.validation)}><BoolMark value={hasChecks(attribute)} /></TableCell>
     {editable && <TableCell><div className="flex gap-2"><Button size="sm" variant="outline" onClick={() => onEdit?.(attribute)}>Изменить</Button><Button size="sm" variant="outline" disabled={deletePending} onClick={() => onDelete?.(attribute.code)}>Удалить</Button></div></TableCell>}
   </TableRow>)}</TableBody></Table>
 }
@@ -199,6 +223,7 @@ export function MetamodelPage() {
   })
 
   const visibleEntities = (entities.data ?? []).filter(entity => showArchived || entity.status !== 'archived')
+  const regexSupported = regexDataTypes.includes(attributeForm.dataType)
 
   useEffect(() => {
     if (!visibleEntities.length) { setSelected(''); return }
@@ -283,6 +308,25 @@ export function MetamodelPage() {
     if (attributeForm.dataType === 'composed' && !sharedTypes.data?.some(type => type.code === attributeForm.composedType)) return setFormError('Выберите существующий составной тип')
     if (attributeForm.maskingPolicy === 'partial' && attributeForm.dataType !== 'composed') return setFormError('Частичное маскирование доступно только для составного типа')
     if (attributeForm.maskingPolicy === 'partial' && !attributeForm.maskingFields.length) return setFormError('Выберите хотя бы одно поле для частичного маскирования')
+    const regexSupported = regexDataTypes.includes(attributeForm.dataType)
+    const regex = regexSupported ? (attributeForm.regex || '').trim() : ''
+    if (regex) {
+      try { new RegExp(regex) } catch { return setFormError('Некорректное регулярное выражение') }
+    }
+    const existingValidation = editing ? validationObjectOf(editing.validation) : {}
+    const nextValidation: Record<string, unknown> = { ...existingValidation }
+    if (regexSupported) {
+      if (regex) nextValidation.regex = regex
+      else delete nextValidation.regex
+      if (Array.isArray(nextValidation.rules)) {
+        const rules = nextValidation.rules.filter(rule => !(rule && typeof rule === 'object' && !Array.isArray(rule)
+          && (rule as Record<string, unknown>).type === 'regex'))
+        if (regex) rules.push({ type: 'regex', pattern: regex })
+        if (rules.length) nextValidation.rules = rules
+        else delete nextValidation.rules
+      }
+    }
+    const validation = Object.keys(nextValidation).length ? nextValidation : null
     const current = ensureLocalDraft()
     const existing = current.attributes.find(attribute => attribute.code === attributeForm.code)
     const attribute: Attribute = {
@@ -293,7 +337,7 @@ export function MetamodelPage() {
       enum_options: null,
       enum_type: attributeForm.dataType === 'enum' ? attributeForm.enumType : null,
       composed_type: attributeForm.dataType === 'composed' ? attributeForm.composedType : null,
-      validation: editing?.validation ?? null,
+      validation: validation ? JSON.stringify(validation) : null,
       masking_policy: attributeForm.maskingPolicy,
       masking_fields: attributeForm.maskingPolicy === 'partial' && attributeForm.dataType === 'composed'
         ? JSON.stringify(attributeForm.maskingFields) : null,
@@ -313,9 +357,10 @@ export function MetamodelPage() {
     setAttributeForm({
       code: attribute.code, name: attribute.name, dataType: attribute.data_type,
       enumType: attribute.enum_type || '', refTargets: jsonList(attribute.ref_targets),
-      composedType: attribute.composed_type || '', required: attribute.required,
-      matchKey: attribute.match_key, unique: attribute.unique_per_entity, multiple: attribute.multiple,
-      maskingPolicy: attribute.masking_policy || 'none', maskingFields: jsonList(attribute.masking_fields),
+      composedType: attribute.composed_type || '', regex: validationRegex(attribute.validation),
+      required: attribute.required, matchKey: attribute.match_key, unique: attribute.unique_per_entity,
+      multiple: attribute.multiple, maskingPolicy: attribute.masking_policy || 'none',
+      maskingFields: jsonList(attribute.masking_fields),
     })
     setFormError(''); setNotice('')
   }
@@ -413,23 +458,43 @@ export function MetamodelPage() {
                   </div>}
                   {attributeForm.dataType === 'ref' && <div><Label htmlFor="attribute-ref-targets">Целевые сущности</Label><Select id="attribute-ref-targets" multiple size={4} value={attributeForm.refTargets} onChange={e => setAttributeForm({ ...attributeForm, refTargets: Array.from(e.target.selectedOptions, option => option.value) })}>{entities.data?.map(entity => <option key={entity.code} value={entity.code}>{entity.code}</option>)}</Select><p className="mt-1 text-xs text-muted-foreground">Для нескольких целей удерживайте Ctrl или Cmd. Доступны только существующие сущности.</p></div>}
                   {attributeForm.dataType === 'composed' && <div><Label htmlFor="attribute-composed-type">Составной тип</Label>{sharedTypes.isLoading ? <Loading label="Загрузка составных типов…" /> : sharedTypes.error ? <ErrorAlert>{errorText(sharedTypes.error)}</ErrorAlert> : <><Select id="attribute-composed-type" value={attributeForm.composedType} disabled={!sharedTypes.data?.length} onChange={e => setAttributeForm({ ...attributeForm, composedType: e.target.value, maskingFields: [] })}><option value="">Выберите структурированный тип</option>{(sharedTypes.data ?? []).filter(type => type.status !== 'archived' || type.code === attributeForm.composedType).map(type => <option key={type.code} value={type.code}>{type.code} — {type.name}{type.status === 'archived' ? ' (архив)' : ''}</option>)}</Select>{!sharedTypes.data?.filter(type => type.status !== 'archived').length && <p className="mt-1 text-xs text-muted-foreground">Нет активных структурированных типов. Создайте их на странице «Типы данных».</p>}</>}</div>}
-                  <div className="flex flex-wrap items-center gap-x-6 gap-y-3 rounded-lg border bg-slate-50/70 px-3 py-2.5">
-                    <div className="flex items-center gap-2" title="Скрывать значения при чтении записей через API">
-                      <span className="text-sm font-medium text-slate-700">Маскирование</span>
-                      <div className="inline-flex rounded-md border bg-white p-0.5 shadow-sm">
-                        {([['none', 'Нет'], ['full', 'Полное'], ['partial', 'Частичное']] as const).map(([value, label]) => {
-                          const disabled = value === 'partial' && attributeForm.dataType !== 'composed'
-                          return <button key={value} type="button" aria-pressed={attributeForm.maskingPolicy === value} disabled={disabled}
-                            title={disabled ? 'Доступно только для составного типа' : undefined}
-                            className={cn('rounded px-2.5 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40',
-                              attributeForm.maskingPolicy === value ? 'bg-slate-700 text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100')}
-                            onClick={() => setAttributeForm({ ...attributeForm, maskingPolicy: value,
-                              maskingFields: value === 'partial' ? attributeForm.maskingFields : [] })}>{label}</button>
-                        })}
+                  <div className="space-y-4 rounded-lg border bg-slate-50/70 p-4">
+                    <div className="grid items-start gap-3 md:grid-cols-[120px_140px_190px_minmax(220px,1fr)]">
+                      <div>
+                        <Label htmlFor="attribute-required">Обязательность</Label>
+                        <div className="flex h-9 items-center">
+                          <input id="attribute-required" type="checkbox" className="h-4 w-4 accent-slate-700" checked={attributeForm.required}
+                            onChange={e => setAttributeForm({ ...attributeForm, required: e.target.checked })} />
+                        </div>
+                      </div>
+                      <div>
+                        <Label htmlFor="attribute-multiple">Множественность</Label>
+                        <div className="flex h-9 items-center">
+                          <input id="attribute-multiple" type="checkbox" className="h-4 w-4 accent-slate-700" checked={attributeForm.multiple}
+                            onChange={e => setAttributeForm({ ...attributeForm, multiple: e.target.checked })} />
+                        </div>
+                      </div>
+                      <div title="Скрывать значения при чтении записей через API">
+                        <Label htmlFor="attribute-masking">Маскирование</Label>
+                        <Select id="attribute-masking" className="bg-white" value={attributeForm.maskingPolicy}
+                          onChange={e => setAttributeForm({ ...attributeForm, maskingPolicy: e.target.value,
+                            maskingFields: e.target.value === 'partial' ? attributeForm.maskingFields : [] })}>
+                          <option value="none">Нет</option>
+                          <option value="full">Полное</option>
+                          <option value="partial" disabled={attributeForm.dataType !== 'composed'}>Частичное</option>
+                        </Select>
+                      </div>
+                      <div title={regexSupported ? 'Проверка формата значения при создании и изменении записи' : 'Доступно для типов string, date, timestamp, enum и ref'}>
+                        <Label htmlFor="attribute-regex">Проверка формата (regex)</Label>
+                        <Input id="attribute-regex" className="mono bg-white" value={attributeForm.regex || ''} disabled={!regexSupported}
+                          onChange={e => setAttributeForm({ ...attributeForm, regex: e.target.value })}
+                          placeholder={regexSupported ? 'Например: ^\\d{10}$' : 'Недоступно для этого типа'} />
                       </div>
                     </div>
-                    <div className="flex flex-wrap items-center gap-4 text-sm">{([['required', 'Обязательность'], ['multiple', 'Множественность']] as const).map(([field, label]) => <label key={field} className="flex items-center gap-2"><input type="checkbox" className="h-4 w-4 accent-slate-700" checked={attributeForm[field]} onChange={e => setAttributeForm({ ...attributeForm, [field]: e.target.checked })} />{label}</label>)}</div>
-                    <div className="ml-auto flex gap-2"><Button type="button" variant="outline" onClick={resetAttributeForm}>Отмена</Button><Button type="submit">{editing ? 'Применить изменение' : 'Добавить в черновую версию'}</Button></div>
+                    <div className="flex justify-end gap-2 border-t pt-3">
+                      <Button type="button" variant="outline" onClick={resetAttributeForm}>Отмена</Button>
+                      <Button type="submit">{editing ? 'Применить изменение' : 'Добавить в черновую версию'}</Button>
+                    </div>
                   </div>
                   {attributeForm.maskingPolicy === 'partial' && <div className="flex flex-wrap items-center gap-2 rounded-lg border border-dashed bg-slate-50/40 px-3 py-2">
                     <span className="text-xs font-medium text-slate-600">Скрываемые поля</span>
