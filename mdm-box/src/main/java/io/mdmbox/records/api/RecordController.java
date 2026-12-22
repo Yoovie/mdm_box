@@ -12,6 +12,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -96,6 +97,14 @@ public class RecordController {
                                  @PathVariable String goldenKey,
                                  @RequestBody UpdateRequest request) {
         return updateRecords.handle(entity, goldenKey, request);
+    }
+
+    /** Частичное обновление: отсутствующие атрибуты не меняются, явный null очищает поле. */
+    @PatchMapping("/{entity}/{goldenKey}")
+    public UpdateResponse patch(@PathVariable String entity,
+                                @PathVariable String goldenKey,
+                                @RequestBody UpdateRequest request) {
+        return updateRecords.handlePatch(entity, goldenKey, request);
     }
 
     @DeleteMapping("/{entity}/{goldenKey}/versions/{version}")

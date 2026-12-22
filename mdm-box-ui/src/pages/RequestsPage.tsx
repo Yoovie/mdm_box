@@ -19,6 +19,7 @@ import { Panel, PanelContent, PanelDescription, PanelHeader, PanelTitle } from '
 import { ErrorAlert, Loading, SuccessAlert } from '@/components/ui/alert'
 import { cn, dateValue } from '@/lib/utils'
 import { containsMask, maskedPaths, stripMaskedValues } from '@/lib/masking'
+import { buildPatch } from '@/lib/patch'
 import { typeBadgeClassFor } from '@/lib/typeBadge'
 import { UI_SOURCE_SYSTEM } from '@/lib/source'
 import { newRequestCode } from '@/lib/requestCode'
@@ -553,7 +554,7 @@ export function RequestsPage() {
     onError: showError,
   })
   const update = useMutation({
-    mutationFn: (body: Parameters<typeof api.updateRecord>[2]) => api.updateRecord(target!.entity, target!.key, body),
+    mutationFn: (body: Parameters<typeof api.patchRecord>[2]) => api.patchRecord(target!.entity, target!.key, body),
     onSuccess: data => {
       setOutcome({ kind: 'update', data }); setFormError(''); setErrorStatus(null)
       setRequestCode(newRequestCode())
@@ -618,8 +619,6 @@ export function RequestsPage() {
     let parsed: Record<string, unknown>
     if (mode === 'form') {
       if (!fields.length) return showError(new Error('У сущности нет опубликованных атрибутов — используйте режим JSON или опубликуйте метамодель'))
-      const missing = missingRequired(fields, formValues, composedTypes)
-      if (missing.length) return showError(new Error(`Заполните обязательные поля: ${missing.join(', ')}`))
       parsed = buildAttributes(fields, formValues, composedTypes)
     } else {
       try {
@@ -627,7 +626,12 @@ export function RequestsPage() {
         if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object') throw new Error()
       } catch { return showError(new Error('Attributes должен быть корректным JSON-объектом')) }
     }
-    if (containsMask(parsed)) return showError(new Error('Значение *** — это маска чтения. Заполните скрытые поля заново, чтобы не перезаписать данные.'))
+    if (containsMask(parsed)) return showError(new Error('Значение *** — это маска чтения. Введите новое значение или не указывайте это поле.'))
+    const safe = stripMaskedValues(loaded.attributes)
+    const baseline = safe && typeof safe === 'object' && !Array.isArray(safe)
+      ? safe as Record<string, unknown> : {}
+    const patch = buildPatch(baseline, parsed)
+    if (!Object.keys(patch).length) return showError(new Error('Нет изменений для сохранения'))
     const validFrom = edit.validFrom ? new Date(edit.validFrom).toISOString() : undefined
     if (validFrom && dateValue(validFrom) < new Date() && !edit.reason.trim()) return showError(new Error('Для исправления задним числом укажите причину изменения'))
     setLastRequestCode(requestCode)
@@ -638,7 +642,7 @@ export function RequestsPage() {
       author: edit.author,
       change_reason: edit.reason,
       valid_from: validFrom,
-      attributes: parsed,
+      attributes: patch,
     })
   }
 
@@ -676,7 +680,7 @@ export function RequestsPage() {
   const footerHint = operation === 'create'
     ? 'Проверка атрибутов и запись в MDM выполняются в одной транзакции.'
     : operation === 'update'
-      ? `Полный снапшот атрибутов, expected_version = ${loaded?.version ?? '—'}.`
+      ? `PATCH: передаются только изменённые атрибуты, expected_version = ${loaded?.version ?? '—'}.`
       : 'Статус изменится на archived; версии и valid-time останутся неизменными.'
 
   return <div className="xl:flex xl:h-screen xl:min-h-[680px] xl:flex-col xl:overflow-hidden">
@@ -757,7 +761,7 @@ export function RequestsPage() {
                   </div>
                   <div className="max-h-[60vh] min-h-[220px] overflow-y-auto bg-slate-50/40 p-4 xl:min-h-0 xl:max-h-none xl:flex-1">
                     {operation === 'update' && masked.length > 0 && <div className="mb-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-                      <strong>Скрыто политикой маскирования:</strong> {masked.join(', ')}. Эти значения не загружены из API — заполните их заново, иначе они не попадут в новую версию.
+                      <strong>Скрыто политикой маскирования:</strong> {masked.join(', ')}. Эти значения сохранятся в новой версии, если вы не введёте новые.
                     </div>}
                     <p className="mb-3 text-xs text-muted-foreground">
                       {mode === 'json'

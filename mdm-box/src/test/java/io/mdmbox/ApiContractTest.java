@@ -7,6 +7,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
@@ -53,6 +54,7 @@ import io.mdmbox.records.service.DeactivationService;
 import io.mdmbox.records.service.DeactivationService.DeactivateResponse;
 import io.mdmbox.records.service.RecordExportService;
 import io.mdmbox.records.service.UpdateRecordService;
+import io.mdmbox.records.service.UpdateRecordService.UpdateResponse;
 import io.mdmbox.records.store.RecordRepository;
 
 class ApiContractTest {
@@ -125,6 +127,20 @@ class ApiContractTest {
         recordsMvc.perform(post("/api/records/legal_entity/LE-000001/deactivate")
                         .contentType(MediaType.APPLICATION_JSON).content("{}"))
                 .andExpect(status().isConflict());
+    }
+
+    @Test
+    void patchUpdateUsesPatchEndpointAndReturnsUpdatedVersion() throws Exception {
+        when(updateRecords.handlePatch(eq("legal_entity"), eq("LE-000001"), any()))
+                .thenReturn(new UpdateResponse("LE-000001", 2, 1));
+
+        recordsMvc.perform(patch("/api/records/legal_entity/LE-000001")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"expected_version\":1,\"author\":\"steward\",\"attributes\":{\"name_full\":\"Новое\"}}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.golden_key").value("LE-000001"))
+                .andExpect(jsonPath("$.version").value(2))
+                .andExpect(jsonPath("$.entity_version").value(1));
     }
 
     @Test

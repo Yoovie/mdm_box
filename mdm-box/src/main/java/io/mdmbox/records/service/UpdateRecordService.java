@@ -3,6 +3,8 @@ package io.mdmbox.records.service;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -10,6 +12,7 @@ import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import io.mdmbox.common.ApiException;
@@ -48,7 +51,12 @@ public class UpdateRecordService {
 
     @Transactional
     public UpdateResponse handle(String entityCode, String goldenKey, UpdateRequest request) {
-        return apply(entityCode, goldenKey, request);
+        return apply(entityCode, goldenKey, request, false);
+    }
+
+    @Transactional
+    public UpdateResponse handlePatch(String entityCode, String goldenKey, UpdateRequest request) {
+        return apply(entityCode, goldenKey, request, true);
     }
 
     /**
@@ -57,6 +65,14 @@ public class UpdateRecordService {
      * как обработать бизнес-ошибку, не помечая её rollback-only.
      */
     UpdateResponse apply(String entityCode, String goldenKey, UpdateRequest request) {
+        return apply(entityCode, goldenKey, request, false);
+    }
+
+    private UpdateResponse apply(String entityCode, String goldenKey, UpdateRequest request,
+                                 boolean partial) {
+        if (request == null) {
+            throw new ApiException("запрос обновления не передан");
+        }
         String correlationId = request.request_id() == null || request.request_id().isBlank()
                 ? UUID.randomUUID().toString() : request.request_id().trim();
         EntityRow entity = metamodel.findEntityByCode(entityCode)
@@ -78,12 +94,19 @@ public class UpdateRecordService {
                 .orElseThrow(() -> ApiException.conflict(
                         "у сущности нет опубликованной версии: " + entity.code()));
         List<AttributeRow> schema = metamodel.attributesOf(published.id());
-        List<String> errors = validator.validate(schema, request.attributes());
+        Map<String, Object> attributes = partial
+                ? patchAttributes(current, goldenKey, request.attributes())
+                : normalizeAttributes(request.attributes());
+        if (attributes == null) {
+            throw ApiException.unprocessable("attributes не переданы");
+        }
+        rejectReadMask(schema, attributes);
+        List<String> errors = validator.validate(schema, attributes);
         if (!errors.isEmpty()) {
             throw ApiException.unprocessable(String.join("; ", errors));
         }
-        lockKeyAttributes(entity, schema, request.attributes());
-        validateUniqueKeys(entity, goldenKey, schema, request.attributes());
+        lockKeyAttributes(entity, schema, attributes);
+        validateUniqueKeys(entity, goldenKey, schema, attributes);
 
         if (records.hasPendingVersion(entity.id(), record.id(), current.version())) {
             throw ApiException.conflict(
@@ -106,7 +129,7 @@ public class UpdateRecordService {
 
         records.closeVersion(entity.id(), current.id(), validFrom);
         long versionId = records.insertVersion(entity.id(), record.id(), published.id(),
-                nextVersion, toJson(request.attributes()), request.author(), request.change_reason(),
+                nextVersion, toJson(attributes), request.author(), request.change_reason(),
                 validFrom, request.source_system(), correlationId);
         if (!future) {
             records.updateCurrentVersion(entity.id(), record.id(), versionId);
@@ -115,7 +138,7 @@ public class UpdateRecordService {
             outbox.append("Updated", entity.code(), goldenKey, published.version(),
                     request.source_system(), correlationId,
                     outbox.snapshot(goldenKey, nextVersion, published.version(), record.status(),
-                            inserted.validFrom(), inserted.validTo(), request.attributes()));
+                            inserted.validFrom(), inserted.validTo(), attributes));
         }
         return new UpdateResponse(goldenKey, nextVersion, published.version());
     }
@@ -147,6 +170,138 @@ public class UpdateRecordService {
             throw ApiException.conflict("версия %d уже отменена или является текущей".formatted(version));
         }
         records.reopenVersion(entity.id(), current.id());
+    }
+
+    private Map<String, Object> patchAttributes(RecordRepository.VersionRow current,
+                                                String goldenKey, Map<String, Object> patch) {
+        if (patch == null) {
+            throw ApiException.unprocessable("attributes не переданы");
+        }
+        Map<String, Object> base;
+        try {
+            base = mapper.readValue(current.value(), new TypeReference<LinkedHashMap<String, Object>>() {});
+        } catch (Exception e) {
+            throw new ApiException("битый jsonb у записи " + goldenKey);
+        }
+        return normalizeAttributes(mergePatch(base, patch));
+    }
+
+    private Map<String, Object> normalizeAttributes(Map<String, Object> attributes) {
+        if (attributes == null) {
+            return null;
+        }
+        return normalizeMap(attributes);
+    }
+
+    private Map<String, Object> normalizeMap(Map<?, ?> source) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : source.entrySet()) {
+            Object value = normalizeValue(entry.getValue());
+            if (value != null) {
+                result.put(String.valueOf(entry.getKey()), value);
+            }
+        }
+        return result;
+    }
+
+    private Object normalizeValue(Object value) {
+        if (value instanceof Map<?, ?> map) {
+            return normalizeMap(map);
+        }
+        if (value instanceof List<?> list) {
+            List<Object> result = new ArrayList<>();
+            for (Object item : list) {
+                result.add(normalizeValue(item));
+            }
+            return result;
+        }
+        return value;
+    }
+
+    private Map<String, Object> mergePatch(Map<String, Object> base, Map<String, Object> patch) {
+        Map<String, Object> result = new LinkedHashMap<>(base);
+        for (Map.Entry<String, Object> entry : patch.entrySet()) {
+            String key = entry.getKey();
+            Object value = entry.getValue();
+            if (value == null) {
+                result.remove(key);
+                continue;
+            }
+            Object current = result.get(key);
+            if (value instanceof Map<?, ?> patchMap && current instanceof Map<?, ?> baseMap) {
+                result.put(key, mergePatch(asStringMap(baseMap), asStringMap(patchMap)));
+            } else {
+                result.put(key, value);
+            }
+        }
+        return result;
+    }
+
+    private Map<String, Object> asStringMap(Map<?, ?> source) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : source.entrySet()) {
+            result.put(String.valueOf(entry.getKey()), entry.getValue());
+        }
+        return result;
+    }
+
+    private void rejectReadMask(List<AttributeRow> schema, Map<String, Object> attributes) {
+        for (AttributeRow attribute : schema) {
+            String policy = attribute.maskingPolicy();
+            if (policy == null || "none".equals(policy) || !attributes.containsKey(attribute.code())) {
+                continue;
+            }
+            Object value = attributes.get(attribute.code());
+            boolean bad = "full".equals(policy)
+                    ? containsMask(value)
+                    : containsMaskAtFields(value, maskingFields(attribute.maskingFields()));
+            if (bad) {
+                throw ApiException.unprocessable("значение «***» является маской чтения и не может быть "
+                        + "записано в masked-атрибут " + attributeLabel(attribute));
+            }
+        }
+    }
+
+    private boolean containsMask(Object value) {
+        if (value instanceof String text) {
+            return AttributeMasker.MASK.equals(text);
+        }
+        if (value instanceof Map<?, ?> map) {
+            return map.values().stream().anyMatch(this::containsMask);
+        }
+        if (value instanceof List<?> list) {
+            return list.stream().anyMatch(this::containsMask);
+        }
+        return false;
+    }
+
+    private boolean containsMaskAtFields(Object value, List<String> fields) {
+        if (fields.isEmpty()) {
+            return false;
+        }
+        if (value instanceof Map<?, ?> map) {
+            for (String field : fields) {
+                if (containsMask(map.get(field))) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (value instanceof List<?> list) {
+            return list.stream().anyMatch(item -> containsMaskAtFields(item, fields));
+        }
+        return false;
+    }
+
+    private List<String> maskingFields(String json) {
+        if (json == null || json.isBlank()) {
+            return List.of();
+        }
+        try {
+            return mapper.readValue(json, new TypeReference<List<String>>() {});
+        } catch (Exception e) {
+            return List.of();
+        }
     }
 
     private void lockKeyAttributes(EntityRow entity, List<AttributeRow> schema,

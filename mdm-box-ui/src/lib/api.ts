@@ -324,6 +324,8 @@ export const api = {
     request<CreateResult>('/api/records/create-request', json('POST', body), [422]),
   updateRecord: (entity: string, key: string, body: UpdateInput) =>
     request<UpdateResult>(`/api/records/${encodeURIComponent(entity)}/${encodeURIComponent(key)}`, json('PUT', body)),
+  patchRecord: (entity: string, key: string, body: UpdateInput) =>
+    request<UpdateResult>(`/api/records/${encodeURIComponent(entity)}/${encodeURIComponent(key)}`, json('PATCH', body)),
   deactivateRecord: (entity: string, key: string, body: DeactivateInput) =>
     request<DeactivateResult>(`/api/records/${encodeURIComponent(entity)}/${encodeURIComponent(key)}/deactivate`, json('POST', body)),
   cancelVersion: (entity: string, key: string, version: number) => request<void>(

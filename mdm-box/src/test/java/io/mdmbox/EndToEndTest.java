@@ -12,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -623,6 +624,107 @@ class EndToEndTest {
         assertThrows(ApiException.class, () -> metamodelService.addAttribute("masked_person",
                 new AttributeSpec("bad_address", "Плохо", "composed", false, false, false, false, false,
                         null, null, null, "mask_address", null, "partial", "[\"unknown_field\"]")));
+    }
+
+    @Test
+    void patchMergesPartialSnapshotPreservesMaskedFieldsAndRejectsReadMask() throws Exception {
+        metamodelService.createComposedType("patch_addr", "Адрес", """
+                [
+                  {"code":"city","name":"Город","data_type":"string"},
+                  {"code":"street","name":"Улица","data_type":"string"}
+                ]
+                """);
+        metamodelService.createEntity("patch_entity", "Patch-сущность", "flat", "PA");
+        metamodelService.addAttribute("patch_entity", new AttributeSpec(
+                "name", "Имя", "string", true, false, false, false, false,
+                null, null, null, null, null));
+        metamodelService.addAttribute("patch_entity", new AttributeSpec(
+                "secret", "Секрет", "string", false, false, false, false, false,
+                null, null, null, null, null, "full", null));
+        metamodelService.addAttribute("patch_entity", new AttributeSpec(
+                "note", "Заметка", "string", false, false, false, false, false,
+                null, null, null, null, null));
+        metamodelService.addAttribute("patch_entity", new AttributeSpec(
+                "address", "Адрес", "composed", false, false, false, false, false,
+                null, null, null, "patch_addr", null, "partial", "[\"street\"]"));
+        metamodelService.publish("patch_entity");
+
+        var created = createRequestService.handle(new CreateRequest(
+                "erp", "patch-1", "patch_entity",
+                Map.of("name", "Исходное", "secret", "s3cr3t", "note", "заметка",
+                        "address", Map.of("city", "Химки", "street", "Ленина"))));
+        assertEquals("OK_NEW", created.result());
+        String key = created.golden_key();
+
+        transactions.executeWithoutResult(status -> updateRecordService.handlePatch(
+                "patch_entity", key, new UpdateRequest(
+                        1, "erp", "patch-2", "steward", "частичное изменение", null,
+                        Map.of("name", "Новое имя", "address", Map.of("city", "Москва")))));
+
+        // Проверяем сохранённый jsonb через повторное чтение.
+        var currentRecord = records.findByGoldenKey(entityId("patch_entity"), key).orElseThrow();
+        var stored = mapper.readTree(records.findCurrentVersion(currentRecord).orElseThrow().value());
+        assertEquals("Новое имя", stored.get("name").asText());
+        assertEquals("s3cr3t", stored.get("secret").asText());
+        assertEquals("заметка", stored.get("note").asText());
+        assertEquals("Москва", stored.get("address").get("city").asText());
+        assertEquals("Ленина", stored.get("address").get("street").asText());
+        String updatedPayload = jdbc.queryForObject(
+                "SELECT payload::text FROM outbox_event WHERE event_type = 'Updated' "
+                        + "ORDER BY occurred_at DESC LIMIT 1", String.class);
+        assertTrue(updatedPayload.contains("s3cr3t"));
+        assertTrue(updatedPayload.contains("Ленина"));
+
+        var maskedPatch = assertThrows(ApiException.Unprocessable.class, () ->
+                transactions.executeWithoutResult(status -> updateRecordService.handlePatch(
+                        "patch_entity", key, new UpdateRequest(
+                                2, "erp", "patch-3", "steward", "маска", null,
+                                Map.of("secret", "***")))));
+        assertTrue(maskedPatch.getMessage().contains("маской чтения"));
+        assertEquals(1, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM record_version WHERE entity_id = ? AND record_id = ? AND version = 2",
+                Integer.class, entityId("patch_entity"), currentRecord.id()));
+
+        transactions.executeWithoutResult(status -> updateRecordService.handlePatch(
+                "patch_entity", key, new UpdateRequest(
+                        2, "erp", "patch-4", "steward", "новый секрет", null,
+                        Map.of("secret", "new-secret"))));
+        stored = mapper.readTree(records.findCurrentVersion(records.findByGoldenKey(
+                entityId("patch_entity"), key).orElseThrow()).orElseThrow().value());
+        assertEquals("new-secret", stored.get("secret").asText());
+        assertEquals("Новое имя", stored.get("name").asText());
+
+        Map<String, Object> clearNote = new LinkedHashMap<>();
+        clearNote.put("note", null);
+        transactions.executeWithoutResult(status -> updateRecordService.handlePatch(
+                "patch_entity", key, new UpdateRequest(
+                        3, "erp", "patch-5", "steward", "очистить заметку", null,
+                        clearNote)));
+        stored = mapper.readTree(records.findCurrentVersion(records.findByGoldenKey(
+                entityId("patch_entity"), key).orElseThrow()).orElseThrow().value());
+        assertFalse(stored.has("note"));
+        assertEquals("new-secret", stored.get("secret").asText());
+
+        var putWithMask = assertThrows(ApiException.Unprocessable.class, () ->
+                transactions.executeWithoutResult(status -> updateRecordService.handle(
+                        "patch_entity", key, new UpdateRequest(
+                                4, "erp", "patch-6", "steward", "полный с маской", null,
+                                Map.of("name", "Полное", "secret", "***")))));
+        assertTrue(putWithMask.getMessage().contains("маской чтения"));
+
+        transactions.executeWithoutResult(status -> updateRecordService.handle(
+                "patch_entity", key, new UpdateRequest(
+                        4, "erp", "patch-7", "steward", "полная замена", null,
+                        Map.of("name", "Полное"))));
+        stored = mapper.readTree(records.findCurrentVersion(records.findByGoldenKey(
+                entityId("patch_entity"), key).orElseThrow()).orElseThrow().value());
+        assertEquals("Полное", stored.get("name").asText());
+        assertFalse(stored.has("secret"));
+        assertFalse(stored.has("address"));
+    }
+
+    private long entityId(String code) {
+        return jdbc.queryForObject("SELECT id FROM entity WHERE code = ?", Long.class, code);
     }
 
     @Test
