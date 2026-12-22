@@ -75,7 +75,7 @@ export interface Attribute {
   masking_fields: string | null
   deprecated: boolean
 }
-export interface SharedType {
+export interface ComposedType {
   code: string
   name: string
   fields: string
@@ -90,7 +90,7 @@ export interface EnumType {
 export interface ContentPackReport {
   pack: string
   version: string
-  shared_types: number
+  composed_types: number
   entities: number
   warnings: string[]
 }
@@ -112,6 +112,8 @@ export interface RecordData {
   golden_key: string
   record_status: string
   version: number
+  workflow_status: string
+  state: string
   entity_version_id: number
   valid_from: string
   valid_to: string
@@ -138,6 +140,8 @@ export interface RecordVersionData {
   version: number
   valid_from: string
   valid_to: string
+  workflow_status: string
+  state: string
   entity_version_id: number
   author: string | null
   change_reason: string | null
@@ -262,17 +266,17 @@ export interface UpdateInput {
 
 export const api = {
   entities: () => request<Entity[]>('/api/metamodel/entities'),
-  sharedTypes: () => request<SharedType[]>('/api/metamodel/shared-types'),
-  createSharedType: (body: { code: string; name: string; fields: unknown[] }) =>
-    request<{ code: string }>('/api/metamodel/shared-types', json('POST', body)),
-  updateSharedType: (code: string, body: { code?: string; name: string; fields: unknown[] }) =>
-    request<{ code: string }>(`/api/metamodel/shared-types/${encodeURIComponent(code)}`, json('PUT', body)),
-  deleteSharedType: (code: string) =>
-    request<{ deleted: string }>(`/api/metamodel/shared-types/${encodeURIComponent(code)}`, { method: 'DELETE' }),
-  archiveSharedType: (code: string) =>
-    request<{ archived: string }>(`/api/metamodel/shared-types/${encodeURIComponent(code)}/archive`, json('POST', {})),
-  unarchiveSharedType: (code: string) =>
-    request<{ unarchived: string }>(`/api/metamodel/shared-types/${encodeURIComponent(code)}/unarchive`, json('POST', {})),
+  composedTypes: () => request<ComposedType[]>('/api/metamodel/composed-types'),
+  createComposedType: (body: { code: string; name: string; fields: unknown[] }) =>
+    request<{ code: string }>('/api/metamodel/composed-types', json('POST', body)),
+  updateComposedType: (code: string, body: { code?: string; name: string; fields: unknown[] }) =>
+    request<{ code: string }>(`/api/metamodel/composed-types/${encodeURIComponent(code)}`, json('PUT', body)),
+  deleteComposedType: (code: string) =>
+    request<{ deleted: string }>(`/api/metamodel/composed-types/${encodeURIComponent(code)}`, { method: 'DELETE' }),
+  archiveComposedType: (code: string) =>
+    request<{ archived: string }>(`/api/metamodel/composed-types/${encodeURIComponent(code)}/archive`, json('POST', {})),
+  unarchiveComposedType: (code: string) =>
+    request<{ unarchived: string }>(`/api/metamodel/composed-types/${encodeURIComponent(code)}/unarchive`, json('POST', {})),
   enumTypes: () => request<EnumType[]>('/api/metamodel/enum-types'),
   createEnumType: (body: { code: string; name: string; options: string[] }) =>
     request<{ code: string }>('/api/metamodel/enum-types', json('POST', body)),

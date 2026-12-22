@@ -155,14 +155,14 @@ public class RecordValidator {
             return;
         }
         try {
-            var sharedType = metamodel.findSharedType(type);
-            if (sharedType.isEmpty()) {
-                errors.add("атрибут " + path + ": не найден shared_type " + type);
+            var composedType = metamodel.findComposedType(type);
+            if (composedType.isEmpty()) {
+                errors.add("атрибут " + path + ": не найден composed_type " + type);
                 return;
             }
-            JsonNode fields = mapper.readTree(sharedType.orElseThrow().fields());
+            JsonNode fields = mapper.readTree(composedType.orElseThrow().fields());
             if (!fields.isArray()) {
-                errors.add("атрибут " + path + ": битый shared_type " + type);
+                errors.add("атрибут " + path + ": битый composed_type " + type);
                 return;
             }
             List<FieldSpec> nestedFields = new ArrayList<>();
@@ -171,7 +171,7 @@ public class RecordValidator {
             }
             validateObject(nestedFields, value, path, errors, visiting);
         } catch (Exception e) {
-            errors.add("атрибут " + path + ": битый shared_type " + type);
+            errors.add("атрибут " + path + ": битый composed_type " + type);
         } finally {
             visiting.remove(type);
         }

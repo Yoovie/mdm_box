@@ -20,7 +20,7 @@ import org.springframework.web.multipart.MultipartFile;
 import io.mdmbox.metamodel.service.ContentPackService;
 import io.mdmbox.metamodel.service.ContentPackService.ContentPackReport;
 import io.mdmbox.metamodel.service.MetamodelService;
-import io.mdmbox.metamodel.service.MetamodelService.SharedTypeView;
+import io.mdmbox.metamodel.service.MetamodelService.ComposedTypeView;
 
 @RestController
 @RequestMapping("/api/metamodel")
@@ -39,43 +39,43 @@ public class ContentPackController {
         return ResponseEntity.status(HttpStatus.CREATED).body(contentPacks.importPack(file));
     }
 
-    @GetMapping("/shared-types")
-    public List<SharedTypeView> sharedTypes() {
-        return metamodel.sharedTypes();
+    @GetMapping("/composed-types")
+    public List<ComposedTypeView> composedTypes() {
+        return metamodel.composedTypes();
     }
 
-    @PostMapping("/shared-types")
-    public ResponseEntity<Map<String, Object>> createSharedType(@RequestBody CreateSharedTypeRequest req) {
+    @PostMapping("/composed-types")
+    public ResponseEntity<Map<String, Object>> createComposedType(@RequestBody CreateComposedTypeRequest req) {
         String fields = toJson(req.fields());
-        metamodel.createSharedType(req.code(), req.name(), fields);
+        metamodel.createComposedType(req.code(), req.name(), fields);
         return ResponseEntity.status(HttpStatus.CREATED).body(Map.of("code", req.code()));
     }
 
-    @PutMapping("/shared-types/{code}")
-    public Map<String, Object> updateSharedType(@PathVariable String code,
-                                                @RequestBody CreateSharedTypeRequest req) {
+    @PutMapping("/composed-types/{code}")
+    public Map<String, Object> updateComposedType(@PathVariable String code,
+                                                @RequestBody CreateComposedTypeRequest req) {
         if (req.code() != null && !req.code().isBlank() && !req.code().equals(code)) {
             throw new io.mdmbox.common.ApiException("код типа в URL и теле запроса не совпадает");
         }
-        metamodel.updateSharedType(code, req.name(), toJson(req.fields()));
+        metamodel.updateComposedType(code, req.name(), toJson(req.fields()));
         return Map.of("code", code);
     }
 
-    @DeleteMapping("/shared-types/{code}")
-    public Map<String, Object> deleteSharedType(@PathVariable String code) {
-        metamodel.deleteSharedType(code);
+    @DeleteMapping("/composed-types/{code}")
+    public Map<String, Object> deleteComposedType(@PathVariable String code) {
+        metamodel.deleteComposedType(code);
         return Map.of("deleted", code);
     }
 
-    @PostMapping("/shared-types/{code}/archive")
-    public Map<String, Object> archiveSharedType(@PathVariable String code) {
-        metamodel.archiveSharedType(code);
+    @PostMapping("/composed-types/{code}/archive")
+    public Map<String, Object> archiveComposedType(@PathVariable String code) {
+        metamodel.archiveComposedType(code);
         return Map.of("archived", code);
     }
 
-    @PostMapping("/shared-types/{code}/unarchive")
-    public Map<String, Object> unarchiveSharedType(@PathVariable String code) {
-        metamodel.unarchiveSharedType(code);
+    @PostMapping("/composed-types/{code}/unarchive")
+    public Map<String, Object> unarchiveComposedType(@PathVariable String code) {
+        metamodel.unarchiveComposedType(code);
         return Map.of("unarchived", code);
     }
 
@@ -127,6 +127,6 @@ public class ContentPackController {
         return Map.of("unarchived", code);
     }
 
-    public record CreateSharedTypeRequest(String code, String name, List<Map<String, Object>> fields) {}
+    public record CreateComposedTypeRequest(String code, String name, List<Map<String, Object>> fields) {}
     public record CreateEnumTypeRequest(String code, String name, List<String> options) {}
 }

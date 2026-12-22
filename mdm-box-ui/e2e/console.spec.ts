@@ -34,7 +34,7 @@ test('полный сценарий MDM на живом бэкенде', async (
   const runId = Date.now().toString()
   const entityCode = `ui_vendor_${runId}`
   const targetEntity = `ui_target_${runId}`
-  const sharedType = `ui_address_${runId}`
+  const composedType = `ui_address_${runId}`
   const phoneType = `ui_phone_${runId}`
   const entityPrefix = prefixFor('U', runId)
   const targetPrefix = prefixFor('T', runId)
@@ -50,8 +50,8 @@ test('полный сценарий MDM на живом бэкенде', async (
     name: 'content-pack.zip',
     mimeType: 'application/zip',
     buffer: createZip({
-      'manifest.yaml': `pack: ui-e2e-${runId}\nversion: 1\ncontents: [shared.yaml, target.yaml]\n`,
-      'shared.yaml': `shared_types:\n  - code: ${sharedType}\n    name: Адрес E2E\n    fields:\n      - {code: city, name: Город, data_type: string, required: true}\n  - code: ${phoneType}\n    name: Телефон E2E\n    fields:\n      - {code: kind, name: Тип, data_type: enum, required: true, enum_options: [work, home, mobile]}\n      - {code: number, name: Номер, data_type: string, required: true, validation: [{type: regex, pattern: '^[\\d+]+$'}]}\n`,
+      'manifest.yaml': `pack: ui-e2e-${runId}\nversion: 1\ncontents: [composed.yaml, target.yaml]\n`,
+      'composed.yaml': `composed_types:\n  - code: ${composedType}\n    name: Адрес E2E\n    fields:\n      - {code: city, name: Город, data_type: string, required: true}\n  - code: ${phoneType}\n    name: Телефон E2E\n    fields:\n      - {code: kind, name: Тип, data_type: enum, required: true, enum_options: [work, home, mobile]}\n      - {code: number, name: Номер, data_type: string, required: true, validation: [{type: regex, pattern: '^[\\d+]+$'}]}\n`,
       'target.yaml': `entity:\n  code: ${targetEntity}\n  name: Цель ссылки E2E ${runId}\n  kind: flat\n  key_prefix: ${targetPrefix}\n  match_keys: [code]\n  attributes:\n    - {code: code, name: Код, data_type: string, required: true, unique_per_entity: true}\n`,
     }),
   })
@@ -118,7 +118,7 @@ test('полный сценарий MDM на живом бэкенде', async (
   await page.getByLabel('Код', { exact: true }).fill('address')
   await page.getByLabel('Название', { exact: true }).fill('Адрес')
   await page.getByLabel('Тип', { exact: true }).selectOption('composed')
-  await page.getByLabel('Составной тип').selectOption(sharedType)
+  await page.getByLabel('Составной тип').selectOption(composedType)
   await page.getByRole('button', { name: 'Добавить атрибут', exact: true }).click()
   await expect(page.getByText('address', { exact: true }).first()).toBeVisible()
 
@@ -460,9 +460,9 @@ test('навигация, заглушки и типы данных на жив�
   page.on('pageerror', error => pageErrors.push(error.message))
   page.on('response', response => { if (response.status() === 404) notFound.push(response.url()) })
 
-  const response = await page.request.get('http://localhost:8080/api/metamodel/shared-types')
+  const response = await page.request.get('http://localhost:8080/api/metamodel/composed-types')
   expect(response.status()).toBe(200)
-  const sharedTypes = await response.json() as { code: string; name: string; fields: string }[]
+  const composedTypes = await response.json() as { code: string; name: string; fields: string }[]
 
   await page.goto('/metamodel')
   const links = page.getByRole('navigation', { name: 'Основная навигация' }).getByRole('link')
@@ -483,9 +483,9 @@ test('навигация, заглушки и типы данных на жив�
   await page.getByRole('link', { name: 'Типы данных', exact: true }).click()
   await expect(page).toHaveURL(/\/types$/)
   await expect(page.getByRole('heading', { name: 'Типы данных', exact: true })).toBeVisible()
-  if (sharedTypes.length) {
-    await expect(page.locator('tbody tr')).toHaveCount(sharedTypes.length)
-    for (const type of sharedTypes) {
+  if (composedTypes.length) {
+    await expect(page.locator('tbody tr')).toHaveCount(composedTypes.length)
+    for (const type of composedTypes) {
       await expect(page.getByRole('cell', { name: type.code, exact: true })).toBeVisible()
     }
   } else {

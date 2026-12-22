@@ -8,7 +8,7 @@ import {
   type CreateResult,
   type DeactivateResult,
   type EnumType,
-  type SharedType,
+  type ComposedType,
   type UpdateResult,
 } from '@/lib/api'
 import { PageHeader } from '@/components/Layout'
@@ -96,13 +96,13 @@ function toField(attribute: Attribute): FieldSpec {
   }
 }
 
-function fieldsOfSharedType(code: string | null, sharedTypes: SharedType[]): FieldSpec[] {
+function fieldsOfComposedType(code: string | null, composedTypes: ComposedType[]): FieldSpec[] {
   if (!code) return []
-  return parseFieldSpecs(sharedTypes.find(type => type.code === code)?.fields)
+  return parseFieldSpecs(composedTypes.find(type => type.code === code)?.fields)
 }
 
 function fieldTypeLabel(field: FieldSpec) {
-  if (field.data_type === 'composed') return 'structured'
+  if (field.data_type === 'composed') return 'composed'
   return field.data_type
 }
 
@@ -152,11 +152,11 @@ function emptyItem(field: FieldSpec): unknown {
   return field.data_type === 'composed' ? {} : ''
 }
 
-function convertValue(field: FieldSpec, raw: unknown, sharedTypes: SharedType[], depth = 0): unknown {
+function convertValue(field: FieldSpec, raw: unknown, composedTypes: ComposedType[], depth = 0): unknown {
   if (depth > MAX_DEPTH || raw === undefined || raw === null) return undefined
   if (field.data_type === 'composed') {
     if (typeof raw !== 'object' || Array.isArray(raw)) return undefined
-    const nested = buildAttributes(fieldsOfSharedType(field.composed_type, sharedTypes), raw as Record<string, unknown>, sharedTypes, depth + 1)
+    const nested = buildAttributes(fieldsOfComposedType(field.composed_type, composedTypes), raw as Record<string, unknown>, composedTypes, depth + 1)
     return Object.keys(nested).length ? nested : undefined
   }
   if (typeof raw === 'string' && !raw.trim()) return undefined
@@ -174,7 +174,7 @@ function convertValue(field: FieldSpec, raw: unknown, sharedTypes: SharedType[],
   return typeof raw === 'string' ? raw.trim() : raw
 }
 
-function buildAttributes(fields: FieldSpec[], values: Record<string, unknown>, sharedTypes: SharedType[], depth = 0): Record<string, unknown> {
+function buildAttributes(fields: FieldSpec[], values: Record<string, unknown>, composedTypes: ComposedType[], depth = 0): Record<string, unknown> {
   const result: Record<string, unknown> = {}
   if (depth > MAX_DEPTH) return result
   for (const field of fields) {
@@ -182,18 +182,18 @@ function buildAttributes(fields: FieldSpec[], values: Record<string, unknown>, s
     if (field.multiple) {
       const items = Array.isArray(raw) ? raw : []
       const converted = items
-        .map(item => convertValue({ ...field, multiple: false }, item, sharedTypes, depth + 1))
+        .map(item => convertValue({ ...field, multiple: false }, item, composedTypes, depth + 1))
         .filter(item => item !== undefined)
       if (converted.length) result[field.code] = converted
     } else {
-      const converted = convertValue(field, raw, sharedTypes, depth + 1)
+      const converted = convertValue(field, raw, composedTypes, depth + 1)
       if (converted !== undefined) result[field.code] = converted
     }
   }
   return result
 }
 
-function missingRequired(fields: FieldSpec[], values: Record<string, unknown>, sharedTypes: SharedType[], prefix = '', depth = 0): string[] {
+function missingRequired(fields: FieldSpec[], values: Record<string, unknown>, composedTypes: ComposedType[], prefix = '', depth = 0): string[] {
   if (depth > MAX_DEPTH) return []
   const missing: string[] = []
   for (const field of fields) {
@@ -202,21 +202,21 @@ function missingRequired(fields: FieldSpec[], values: Record<string, unknown>, s
     if (field.multiple) {
       const items = Array.isArray(raw) ? raw : []
       const present = items
-        .map(item => convertValue({ ...field, multiple: false }, item, sharedTypes, depth + 1))
+        .map(item => convertValue({ ...field, multiple: false }, item, composedTypes, depth + 1))
         .filter(item => item !== undefined)
       if (field.required && !present.length) missing.push(label)
       if (field.data_type === 'composed' && present.length) {
-        const nestedFields = fieldsOfSharedType(field.composed_type, sharedTypes)
+        const nestedFields = fieldsOfComposedType(field.composed_type, composedTypes)
         present.forEach((item, index) => {
-          missing.push(...missingRequired(nestedFields, item as Record<string, unknown>, sharedTypes, `${label} #${index + 1}: `, depth + 1))
+          missing.push(...missingRequired(nestedFields, item as Record<string, unknown>, composedTypes, `${label} #${index + 1}: `, depth + 1))
         })
       }
       continue
     }
-    const converted = convertValue(field, raw, sharedTypes, depth + 1)
+    const converted = convertValue(field, raw, composedTypes, depth + 1)
     if (field.required && converted === undefined) { missing.push(label); continue }
     if (field.data_type === 'composed' && converted && typeof converted === 'object' && !Array.isArray(converted)) {
-      missing.push(...missingRequired(fieldsOfSharedType(field.composed_type, sharedTypes), converted as Record<string, unknown>, sharedTypes, `${label}: `, depth + 1))
+      missing.push(...missingRequired(fieldsOfComposedType(field.composed_type, composedTypes), converted as Record<string, unknown>, composedTypes, `${label}: `, depth + 1))
     }
   }
   return missing
@@ -265,11 +265,11 @@ function PrimitiveEditor({ field, value, onChange, enumTypes, id }: {
     onChange={event => onChange(event.target.value)} />
 }
 
-function FieldEditor({ field, value, onChange, sharedTypes, enumTypes, path, depth = 0 }: {
+function FieldEditor({ field, value, onChange, composedTypes, enumTypes, path, depth = 0 }: {
   field: FieldSpec
   value: unknown
   onChange: (value: unknown) => void
-  sharedTypes: SharedType[]
+  composedTypes: ComposedType[]
   enumTypes: EnumType[]
   path: string
   depth?: number
@@ -289,7 +289,7 @@ function FieldEditor({ field, value, onChange, sharedTypes, enumTypes, path, dep
         <div className="p-2.5">
           <FieldEditor field={{ ...field, multiple: false }} value={item} path={`${path}[${index}]`}
             onChange={next => onChange(items.map((current, itemIndex) => itemIndex === index ? next : current))}
-            sharedTypes={sharedTypes} enumTypes={enumTypes} depth={depth + 1} />
+            composedTypes={composedTypes} enumTypes={enumTypes} depth={depth + 1} />
         </div>
       </div>)}
       <Button type="button" size="sm" variant="outline" onClick={() => onChange([...items, emptyItem(field)])}>
@@ -299,22 +299,22 @@ function FieldEditor({ field, value, onChange, sharedTypes, enumTypes, path, dep
   }
   if (field.data_type === 'composed') {
     if (!field.composed_type) return <p className="text-xs text-muted-foreground">Не указан составной тип</p>
-    const nested = fieldsOfSharedType(field.composed_type, sharedTypes)
+    const nested = fieldsOfComposedType(field.composed_type, composedTypes)
     if (!nested.length) return <p className="text-xs text-muted-foreground">У типа {field.composed_type} нет описанных полей</p>
     const object = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
     return <div className={cn('rounded-lg border p-3', depth === 0 ? 'border-sky-100 bg-white/90' : 'border-slate-200 bg-slate-50/70')}>
-      <FormFields fields={nested} values={object} onChange={onChange} sharedTypes={sharedTypes}
+      <FormFields fields={nested} values={object} onChange={onChange} composedTypes={composedTypes}
         enumTypes={enumTypes} compact path={`${path}.`} depth={depth + 1} />
     </div>
   }
   return <PrimitiveEditor field={field} value={value} onChange={onChange} enumTypes={enumTypes} id={`attr-${path}`} />
 }
 
-function FieldCard({ field, value, onChange, sharedTypes, enumTypes, path, compact = false, depth = 0, className }: {
+function FieldCard({ field, value, onChange, composedTypes, enumTypes, path, compact = false, depth = 0, className }: {
   field: FieldSpec
   value: unknown
   onChange: (value: unknown) => void
-  sharedTypes: SharedType[]
+  composedTypes: ComposedType[]
   enumTypes: EnumType[]
   path: string
   compact?: boolean
@@ -336,16 +336,16 @@ function FieldCard({ field, value, onChange, sharedTypes, enumTypes, path, compa
     </div>
     <div className={compact ? 'mt-1.5' : 'mt-2'}>
       <FieldEditor field={field} value={value} path={path} depth={depth}
-        onChange={onChange} sharedTypes={sharedTypes} enumTypes={enumTypes} />
+        onChange={onChange} composedTypes={composedTypes} enumTypes={enumTypes} />
     </div>
   </div>
 }
 
-function FormFields({ fields, values, onChange, sharedTypes, enumTypes, compact = false, path = '', depth = 0 }: {
+function FormFields({ fields, values, onChange, composedTypes, enumTypes, compact = false, path = '', depth = 0 }: {
   fields: FieldSpec[]
   values: Record<string, unknown>
   onChange: (values: Record<string, unknown>) => void
-  sharedTypes: SharedType[]
+  composedTypes: ComposedType[]
   enumTypes: EnumType[]
   compact?: boolean
   path?: string
@@ -354,7 +354,7 @@ function FormFields({ fields, values, onChange, sharedTypes, enumTypes, compact 
   const card = (field: FieldSpec, dense: boolean, className?: string) => <FieldCard key={field.code} field={field}
     value={values[field.code]} path={`${path}${field.code}`} compact={dense} depth={depth} className={className}
     onChange={value => onChange({ ...values, [field.code]: value })}
-    sharedTypes={sharedTypes} enumTypes={enumTypes} />
+    composedTypes={composedTypes} enumTypes={enumTypes} />
 
   if (compact) {
     return <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -363,9 +363,9 @@ function FormFields({ fields, values, onChange, sharedTypes, enumTypes, compact 
   }
 
   const primitives = fields.filter(field => field.data_type !== 'composed')
-  const structured = fields.filter(field => field.data_type === 'composed')
+  const composed = fields.filter(field => field.data_type === 'composed')
 
-  if (!structured.length) {
+  if (!composed.length) {
     return <div>
       <FieldGroupLabel icon={Type} title="Простые атрибуты" count={primitives.length} tone="slate" />
       <div className="grid gap-2.5 md:grid-cols-2 2xl:grid-cols-3">{primitives.map(field => card(field, false))}</div>
@@ -373,14 +373,14 @@ function FormFields({ fields, values, onChange, sharedTypes, enumTypes, compact 
   }
   if (!primitives.length) {
     return <div>
-      <FieldGroupLabel icon={Layers} title="Структурные атрибуты" count={structured.length} tone="sky" />
-      <div className={cn('grid gap-2.5', structured.length > 1 && 'md:grid-cols-2')}>{structured.map(field => card(field, false))}</div>
+      <FieldGroupLabel icon={Layers} title="Структурные атрибуты" count={composed.length} tone="sky" />
+      <div className={cn('grid gap-2.5', composed.length > 1 && 'md:grid-cols-2')}>{composed.map(field => card(field, false))}</div>
     </div>
   }
   return <div className="grid gap-3 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)]">
     <div>
-      <FieldGroupLabel icon={Layers} title="Структурные атрибуты" count={structured.length} tone="sky" />
-      <div className="space-y-2.5">{structured.map(field => card(field, false))}</div>
+      <FieldGroupLabel icon={Layers} title="Структурные атрибуты" count={composed.length} tone="sky" />
+      <div className="space-y-2.5">{composed.map(field => card(field, false))}</div>
     </div>
     <div>
       <FieldGroupLabel icon={Type} title="Простые атрибуты" count={primitives.length} tone="slate" />
@@ -442,10 +442,10 @@ const operations = [
 export function RequestsPage() {
   const queryClient = useQueryClient()
   const entities = useQuery({ queryKey: ['entities'], queryFn: api.entities })
-  const sharedTypesQuery = useQuery({ queryKey: ['shared-types'], queryFn: api.sharedTypes })
+  const composedTypesQuery = useQuery({ queryKey: ['composed-types'], queryFn: api.composedTypes })
   const enumTypesQuery = useQuery({ queryKey: ['enum-types'], queryFn: api.enumTypes })
   const activeEntities = (entities.data ?? []).filter(item => item.status !== 'archived')
-  const sharedTypes = sharedTypesQuery.data ?? []
+  const composedTypes = composedTypesQuery.data ?? []
   const enumTypes = enumTypesQuery.data ?? []
 
   const [operation, setOperation] = usePageState<Operation>('requests.operation', 'create')
@@ -585,7 +585,7 @@ export function RequestsPage() {
         setFormError('Текущий JSON некорректен — форма открыта пустой')
       }
     } else {
-      setAttributes(JSON.stringify(buildAttributes(fields, formValues, sharedTypes), null, 2))
+      setAttributes(JSON.stringify(buildAttributes(fields, formValues, composedTypes), null, 2))
     }
     setMode(next)
   }
@@ -596,9 +596,9 @@ export function RequestsPage() {
     let parsed: Record<string, unknown>
     if (mode === 'form') {
       if (!fields.length) return showError(new Error('У сущности нет опубликованных атрибутов — используйте режим JSON или опубликуйте метамодель'))
-      const missing = missingRequired(fields, formValues, sharedTypes)
+      const missing = missingRequired(fields, formValues, composedTypes)
       if (missing.length) return showError(new Error(`Заполните обязательные поля: ${missing.join(', ')}`))
-      parsed = buildAttributes(fields, formValues, sharedTypes)
+      parsed = buildAttributes(fields, formValues, composedTypes)
       setAttributes(JSON.stringify(parsed, null, 2))
     } else {
       try {
@@ -618,9 +618,9 @@ export function RequestsPage() {
     let parsed: Record<string, unknown>
     if (mode === 'form') {
       if (!fields.length) return showError(new Error('У сущности нет опубликованных атрибутов — используйте режим JSON или опубликуйте метамодель'))
-      const missing = missingRequired(fields, formValues, sharedTypes)
+      const missing = missingRequired(fields, formValues, composedTypes)
       if (missing.length) return showError(new Error(`Заполните обязательные поля: ${missing.join(', ')}`))
-      parsed = buildAttributes(fields, formValues, sharedTypes)
+      parsed = buildAttributes(fields, formValues, composedTypes)
     } else {
       try {
         parsed = JSON.parse(attributes) as Record<string, unknown>
@@ -770,7 +770,7 @@ export function RequestsPage() {
                         : description.error ? <ErrorAlert>{errorText(description.error)}</ErrorAlert>
                         : !fields.length ? <div className="rounded-lg border border-dashed bg-white px-4 py-8 text-center text-sm text-muted-foreground">У сущности нет опубликованных атрибутов. Опубликуйте метамодель или используйте режим JSON.</div>
                         : <FormFields fields={fields} values={formValues} onChange={setFormValues}
-                          sharedTypes={sharedTypes} enumTypes={enumTypes} />}
+                          composedTypes={composedTypes} enumTypes={enumTypes} />}
                   </div>
                 </section>}
 

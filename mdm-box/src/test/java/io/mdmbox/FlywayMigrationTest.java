@@ -31,7 +31,7 @@ class FlywayMigrationTest {
                     .load();
             var result = flyway.migrate();
             assertTrue(result.success);
-            assertEquals(7, result.migrationsExecuted);
+            assertEquals(11, result.migrationsExecuted);
 
             Set<String> tables = new HashSet<>();
             try (Connection c = ds.getConnection();
@@ -42,9 +42,10 @@ class FlywayMigrationTest {
                 }
             }
             assertTrue(tables.containsAll(Set.of(
-                    "entity", "entity_version", "attribute", "shared_type", "enum_type",
+                    "entity", "entity_version", "attribute", "composed_type", "enum_type",
                     "data_type", "record", "record_version", "record_version_archive",
-                    "create_request_log", "outbox_event", "generated_object")),
+                    "create_request_log", "record_change_request_log",
+                    "outbox_event", "generated_object", "dq_rule", "dq_run", "dq_finding")),
                     "не хватает таблиц: " + tables);
 
             // record / record_version — партиционированные по LIST
@@ -55,6 +56,22 @@ class FlywayMigrationTest {
                          + "WHERE cl.relname IN ('record', 'record_version', 'record_version_archive')")) {
                 assertTrue(rs.next());
                 assertEquals(3, rs.getInt(1));
+            }
+
+            // V10: жизненный цикл версии записи и ограничение статусов записи.
+            try (Connection c = ds.getConnection();
+                 ResultSet rs = c.createStatement().executeQuery(
+                         """
+                         SELECT column_name
+                         FROM information_schema.columns
+                         WHERE table_schema = 'public' AND table_name = 'record_version'
+                           AND column_name IN ('workflow_status', 'cancelled_at', 'is_current')
+                         """)) {
+                Set<String> columns = new HashSet<>();
+                while (rs.next()) {
+                    columns.add(rs.getString(1));
+                }
+                assertTrue(columns.containsAll(Set.of("workflow_status", "cancelled_at", "is_current")));
             }
         }
     }

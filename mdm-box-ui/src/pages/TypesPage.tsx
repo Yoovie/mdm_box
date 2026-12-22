@@ -1,7 +1,7 @@
 import { type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Archive, ArchiveRestore, Pencil, Plus, Trash2 } from 'lucide-react'
-import { api, type EnumType, type SharedType } from '@/lib/api'
+import { api, type EnumType, type ComposedType } from '@/lib/api'
 import { PageHeader } from '@/components/Layout'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -83,7 +83,7 @@ function formatFields(value: string) {
 
 export function TypesPage() {
   const queryClient = useQueryClient()
-  const types = useQuery({ queryKey: ['shared-types'], queryFn: api.sharedTypes })
+  const types = useQuery({ queryKey: ['composed-types'], queryFn: api.composedTypes })
   const enums = useQuery({ queryKey: ['enum-types'], queryFn: api.enumTypes })
   const [showCreate, setShowCreate] = usePageState('types.showCreate', false)
   const [showEnumCreate, setShowEnumCreate] = usePageState('types.showEnumCreate', false)
@@ -95,23 +95,23 @@ export function TypesPage() {
   const [notice, setNotice] = usePageState('types.notice', '')
 
   const createType = useMutation({
-    mutationFn: () => api.createSharedType({ code: form.code, name: form.name, fields: JSON.parse(form.fields) }),
-    onSuccess: () => { setNotice(`Тип ${form.code} создан`); setError(''); setShowCreate(false); setEditingType(null); setForm({ code: '', name: '', fields: defaultFields }); void queryClient.invalidateQueries({ queryKey: ['shared-types'] }) },
+    mutationFn: () => api.createComposedType({ code: form.code, name: form.name, fields: JSON.parse(form.fields) }),
+    onSuccess: () => { setNotice(`Тип ${form.code} создан`); setError(''); setShowCreate(false); setEditingType(null); setForm({ code: '', name: '', fields: defaultFields }); void queryClient.invalidateQueries({ queryKey: ['composed-types'] }) },
     onError: (e: unknown) => { setError(errorText(e)); setNotice('') },
   })
   const updateType = useMutation({
-    mutationFn: () => api.updateSharedType(editingType!, { code: form.code, name: form.name, fields: JSON.parse(form.fields) }),
-    onSuccess: () => { setNotice(`Тип ${form.code} сохранён`); setError(''); setShowCreate(false); setEditingType(null); setForm({ code: '', name: '', fields: defaultFields }); void queryClient.invalidateQueries({ queryKey: ['shared-types'] }) },
+    mutationFn: () => api.updateComposedType(editingType!, { code: form.code, name: form.name, fields: JSON.parse(form.fields) }),
+    onSuccess: () => { setNotice(`Тип ${form.code} сохранён`); setError(''); setShowCreate(false); setEditingType(null); setForm({ code: '', name: '', fields: defaultFields }); void queryClient.invalidateQueries({ queryKey: ['composed-types'] }) },
     onError: (e: unknown) => { setError(errorText(e)); setNotice('') },
   })
   const deleteType = useMutation({
-    mutationFn: (code: string) => api.deleteSharedType(code),
-    onSuccess: (_, code) => { setNotice(`Тип ${code} удалён`); setError(''); void queryClient.invalidateQueries({ queryKey: ['shared-types'] }) },
+    mutationFn: (code: string) => api.deleteComposedType(code),
+    onSuccess: (_, code) => { setNotice(`Тип ${code} удалён`); setError(''); void queryClient.invalidateQueries({ queryKey: ['composed-types'] }) },
     onError: (e: unknown) => { setError(errorText(e)); setNotice('') },
   })
   const archiveType = useMutation({
-    mutationFn: async ({ code, archived }: { code: string; archived: boolean }) => { if (archived) await api.unarchiveSharedType(code); else await api.archiveSharedType(code); return { code, archived } },
-    onSuccess: (_, v) => { setNotice(`Тип ${v.code} ${v.archived ? 'восстановлен' : 'заархивирован'}`); setError(''); void queryClient.invalidateQueries({ queryKey: ['shared-types'] }) },
+    mutationFn: async ({ code, archived }: { code: string; archived: boolean }) => { if (archived) await api.unarchiveComposedType(code); else await api.archiveComposedType(code); return { code, archived } },
+    onSuccess: (_, v) => { setNotice(`Тип ${v.code} ${v.archived ? 'восстановлен' : 'заархивирован'}`); setError(''); void queryClient.invalidateQueries({ queryKey: ['composed-types'] }) },
     onError: (e: unknown) => { setError(errorText(e)); setNotice('') },
   })
   const createEnum = useMutation({
@@ -139,7 +139,7 @@ export function TypesPage() {
     setError(''); setNotice(''); setEditingEnum(type.code); setShowEnumCreate(true)
     setEnumForm({ code: type.code, name: type.name, options: type.options.join('\n') })
   }
-  function startEditType(type: SharedType) {
+  function startEditType(type: ComposedType) {
     setError(''); setNotice(''); setEditingType(type.code); setShowCreate(true)
     setForm({ code: type.code, name: type.name, fields: formatFields(type.fields) })
   }
@@ -246,7 +246,7 @@ export function TypesPage() {
             <div className="space-y-1.5">
               <Label htmlFor="type-fields">Поля (JSON)</Label>
               <Textarea id="type-fields" className="min-h-[140px] font-mono text-xs leading-5" value={form.fields} onChange={e => setForm({ ...form, fields: e.target.value })} />
-              <p className="text-xs text-muted-foreground">Массив объектов: <span className="mono">code</span>, <span className="mono">name</span>, <span className="mono">data_type</span>, <span className="mono">required</span>, <span className="mono">multiple</span>. Для перечисления: <span className="mono">data_type: "enum"</span> и <span className="mono">enum_type: "код_перечисления"</span> (или просто <span className="mono">data_type: "код_перечисления"</span>). Для вложенного структурированного типа: <span className="mono">data_type: "composed"</span> и <span className="mono">composed_type: "код_типа"</span> (или просто <span className="mono">data_type: "код_типа"</span>).</p>
+              <p className="text-xs text-muted-foreground">Массив объектов: <span className="mono">code</span>, <span className="mono">name</span>, <span className="mono">data_type</span>, <span className="mono">required</span>, <span className="mono">multiple</span>. Для перечисления: <span className="mono">data_type: "enum"</span> и <span className="mono">enum_type: "код_перечисления"</span> (или просто <span className="mono">data_type: "код_перечисления"</span>). Для вложенного составного типа: <span className="mono">data_type: "composed"</span> и <span className="mono">composed_type: "код_типа"</span> (или просто <span className="mono">data_type: "код_типа"</span>).</p>
             </div>
             <div className="flex gap-2"><Button type="button" variant="outline" onClick={cancelTypeForm}>Отмена</Button><Button type="submit" disabled={createType.isPending || updateType.isPending}>{(createType.isPending || updateType.isPending) ? 'Сохранение…' : 'Сохранить'}</Button></div>
           </form>}
@@ -254,7 +254,7 @@ export function TypesPage() {
           {types.isLoading ? <div className="p-4"><Loading label="Загрузка типов данных…" /></div> : types.error ? <div className="p-4"><ErrorAlert>{errorText(types.error)}</ErrorAlert></div> : !types.data?.length ? <Empty>Структурированные типы не найдены</Empty> :
             <Table className="table-fixed">
               <TableHeader><TableRow><TableHead className={colCode}>Код</TableHead><TableHead className={colDesc}>Описание</TableHead><TableHead>Состав</TableHead><TableHead className="w-[150px] text-right">Действия</TableHead></TableRow></TableHeader>
-              <TableBody>{types.data.map((type: SharedType) => {
+              <TableBody>{types.data.map((type: ComposedType) => {
                 const parsed = parseFields(type.fields)
                 const archived = type.status === 'archived'
                 return <TableRow key={type.code} className={archived ? 'opacity-60' : ''}>

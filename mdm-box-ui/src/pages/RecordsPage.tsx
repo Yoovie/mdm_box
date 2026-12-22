@@ -18,6 +18,16 @@ import { usePageState } from '@/lib/pageState'
 
 function errorText(error: unknown) { return error instanceof Error ? error.message : 'Неизвестная ошибка' }
 function valueText(value: unknown) { return typeof value === 'object' ? JSON.stringify(value) : String(value ?? '—') }
+const VERSION_STATE_LABELS: Record<string, string> = {
+  current: 'текущая',
+  planned: 'плановая',
+  expired: 'истёкшая',
+  cancelled: 'отменена',
+  draft: 'черновик',
+  on_approval: 'на согласовании',
+  rejected: 'отклонена',
+}
+function versionStateLabel(state: string) { return VERSION_STATE_LABELS[state] || state }
 
 export function RecordsPage() {
   const queryClient = useQueryClient()
@@ -193,9 +203,9 @@ export function RecordsPage() {
           <Panel><PanelHeader><PanelTitle>Таймлайн версий</PanelTitle><PanelDescription>Current, история и будущие версии.</PanelDescription></PanelHeader><PanelContent>
             {timeline.isLoading ? <Loading label="Загрузка истории…" /> : timeline.error ? <ErrorAlert>{errorText(timeline.error)}</ErrorAlert> : !timeline.data?.length ? <Empty>Версии не найдены</Empty> : <div className="relative space-y-3 before:absolute before:bottom-3 before:left-[5px] before:top-3 before:w-px before:bg-slate-200">{timeline.data.map(version => <div key={version.version} className="relative pl-5"><span className="absolute left-0 top-3 h-[11px] w-[11px] rounded-full border-2 border-white bg-slate-500 ring-1 ring-slate-400" />
               <div className="cursor-pointer rounded-md border bg-white p-3 transition-colors hover:bg-slate-50" role="button" tabIndex={0} aria-label={`Показать версию ${version.version}`} onClick={() => setSelectedTimelineVersion(version.version)} onKeyDown={event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); setSelectedTimelineVersion(version.version) } }}>
-                <div className="flex items-center justify-between"><span className="mono font-semibold">v{version.version}</span><div className="flex gap-1">{version.version === current.data.version && <Badge variant="success">текущая</Badge>}{version.version > current.data.version && <Badge variant="warning">будущая</Badge>}</div></div>
+                <div className="flex items-center justify-between"><span className="mono font-semibold">v{version.version}</span><div className="flex gap-1">{version.state === 'current' && <Badge variant="success">текущая</Badge>}{version.state === 'planned' && <Badge variant="warning">плановая</Badge>}{version.state === 'cancelled' && <Badge variant="secondary">отменена</Badge>}{version.state === 'expired' && <Badge variant="outline">истёкшая</Badge>}{!['current', 'planned', 'cancelled', 'expired'].includes(version.state) && <Badge variant="secondary">{versionStateLabel(version.state)}</Badge>}</div></div>
                 <div className="mono mt-2 text-[11px] text-slate-600">{formatDate(version.valid_from)} → {formatDate(version.valid_to)}</div>{version.author && <div className="mt-2 text-xs text-muted-foreground">{version.author}{version.change_reason ? ` · ${version.change_reason}` : ''}</div>}
-                {version.version > current.data.version && <Button className="mt-3 w-full" size="sm" variant="outline" onClick={event => { event.stopPropagation(); cancel.mutate(version.version) }} disabled={cancel.isPending}>Отменить будущую версию</Button>}
+                {version.state === 'planned' && <Button className="mt-3 w-full" size="sm" variant="outline" onClick={event => { event.stopPropagation(); cancel.mutate(version.version) }} disabled={cancel.isPending}>Отменить будущую версию</Button>}
               </div>
             </div>)}</div>}
           </PanelContent></Panel>
@@ -227,6 +237,6 @@ function VersionComparison({ selected, current, onReset }: {
 function RecordAttributes({ record }: { record: RecordData }) {
   return <div className="grid grid-cols-[1fr_320px] gap-5">
     <div><h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Атрибуты · v{record.version}</h3><dl className="divide-y rounded-md border bg-white">{Object.entries(record.attributes).map(([key, value]) => <div key={key} className="grid grid-cols-[180px_1fr] px-3 py-2"><dt className="mono text-slate-500">{key}</dt><dd className="mono break-all">{valueText(value)}</dd></div>)}</dl></div>
-    <div className="space-y-2 text-xs"><div className="flex justify-between"><span className="text-muted-foreground">Версия записи</span><span className="mono">{record.version}</span></div><div className="flex justify-between"><span className="text-muted-foreground">Метамодель ID</span><span className="mono">{record.entity_version_id}</span></div><div><span className="text-muted-foreground">valid_from</span><div className="mono mt-1">{formatDate(record.valid_from)}</div></div><div><span className="text-muted-foreground">valid_to</span><div className="mono mt-1">{formatDate(record.valid_to)}</div></div></div>
+    <div className="space-y-2 text-xs"><div className="flex justify-between"><span className="text-muted-foreground">Версия записи</span><span className="mono">{record.version}</span></div><div className="flex justify-between"><span className="text-muted-foreground">Workflow</span><span className="mono">{record.workflow_status}</span></div><div className="flex justify-between"><span className="text-muted-foreground">Состояние версии</span><span className="mono">{versionStateLabel(record.state)}</span></div><div className="flex justify-between"><span className="text-muted-foreground">Метамодель ID</span><span className="mono">{record.entity_version_id}</span></div><div><span className="text-muted-foreground">valid_from</span><div className="mono mt-1">{formatDate(record.valid_from)}</div></div><div><span className="text-muted-foreground">valid_to</span><div className="mono mt-1">{formatDate(record.valid_to)}</div></div></div>
   </div>
 }

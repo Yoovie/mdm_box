@@ -1,4 +1,4 @@
-import { Fragment, useEffect, type FormEvent } from 'react'
+import { Fragment, useEffect, useRef, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, Plus, X } from 'lucide-react'
 import { api, type Attribute, type AttributeInput, type EntityVersionHistory } from '@/lib/api'
@@ -16,11 +16,15 @@ import { usePageState } from '@/lib/pageState'
 const dataTypes = ['string', 'integer', 'decimal', 'boolean', 'date', 'timestamp', 'enum', 'ref', 'composed']
 const codePattern = /^[a-z][a-z0-9_]{0,49}$/
 const emptyAttributeForm = () => ({
-  code: '', name: '', dataType: 'string', enumType: '', refTargets: [] as string[],
+  code: '', name: '', dataType: 'string', enumType: '', enumOptions: '', refTargets: [] as string[],
   composedType: '', regex: '', required: false, matchKey: false, unique: false, multiple: false,
-  maskingPolicy: 'none', maskingFields: [] as string[],
+  personalData: false, maskingPolicy: 'none', maskingFields: [] as string[],
 })
 const regexDataTypes = ['string', 'date', 'timestamp', 'enum', 'ref']
+
+function parseEnumOptions(value: string | undefined): string[] {
+  return Array.from(new Set((value || '').split(/[\n,]+/).map(item => item.trim()).filter(Boolean)))
+}
 
 function errorText(error: unknown) { return error instanceof Error ? error.message : 'Неизвестная ошибка' }
 function validationRegex(value: string | null): string {
@@ -35,8 +39,12 @@ function validationRegex(value: string | null): string {
   return ''
 }
 function hasChecks(attribute: Attribute) { return Boolean(validationRegex(attribute.validation)) }
-function typeLabel(attribute: Pick<Attribute, 'data_type' | 'enum_type' | 'composed_type' | 'ref_targets'>) {
-  if (attribute.data_type === 'enum') return attribute.enum_type ?? '—'
+function typeLabel(attribute: Pick<Attribute, 'data_type' | 'enum_type' | 'enum_options' | 'composed_type' | 'ref_targets'>) {
+  if (attribute.data_type === 'enum') {
+    if (attribute.enum_type) return attribute.enum_type
+    const options = jsonList(attribute.enum_options)
+    return options.length ? `enum (${options.length})` : 'enum'
+  }
   if (attribute.data_type === 'composed') return attribute.composed_type ?? '—'
   if (attribute.data_type === 'ref') {
     const targets = jsonList(attribute.ref_targets)
@@ -58,7 +66,7 @@ function jsonList(value: string | null) {
     return Array.isArray(parsed) ? parsed.map(String) : []
   } catch { return [] }
 }
-function sharedTypeFieldList(value: string | null): { code: string; name: string }[] {
+function composedTypeFieldList(value: string | null): { code: string; name: string }[] {
   if (!value) return []
   try {
     const parsed = JSON.parse(value)
@@ -126,6 +134,7 @@ function attrSignature(attribute: Attribute) {
   return JSON.stringify({
     name: attribute.name, data_type: attribute.data_type, required: attribute.required,
     match_key: attribute.match_key, unique_per_entity: attribute.unique_per_entity,
+    personal_data: attribute.personal_data, deprecated: attribute.deprecated,
     multiple: attribute.multiple, ref_targets: attribute.ref_targets, enum_options: attribute.enum_options,
     enum_type: attribute.enum_type, composed_type: attribute.composed_type, validation: attribute.validation,
     masking_policy: attribute.masking_policy, masking_fields: attribute.masking_fields,
@@ -202,7 +211,7 @@ function HistoryPanel({ versions }: { versions: EntityVersionHistory[] }) {
 export function MetamodelPage() {
   const queryClient = useQueryClient()
   const entities = useQuery({ queryKey: ['entities'], queryFn: api.entities })
-  const sharedTypes = useQuery({ queryKey: ['shared-types'], queryFn: api.sharedTypes })
+  const composedTypes = useQuery({ queryKey: ['composed-types'], queryFn: api.composedTypes })
   const enumTypes = useQuery({ queryKey: ['enum-types'], queryFn: api.enumTypes })
   const [selected, setSelected] = usePageState('metamodel.selected', '')
   const [section, setSection] = usePageState<'current' | 'history'>('metamodel.section', 'current')
@@ -214,6 +223,7 @@ export function MetamodelPage() {
   const [localDraft, setLocalDraft] = usePageState<{ version: number; attributes: Attribute[] } | null>('metamodel.localDraft', null)
   const [formError, setFormError] = usePageState('metamodel.formError', '')
   const [notice, setNotice] = usePageState('metamodel.notice', '')
+  const packInputRef = useRef<HTMLInputElement | null>(null)
   useEffect(() => { if (!formError) return; const id = setTimeout(() => setFormError(''), 5000); return () => clearTimeout(id) }, [formError, setFormError])
   useEffect(() => { if (!notice) return; const id = setTimeout(() => setNotice(''), 4000); return () => clearTimeout(id) }, [notice, setNotice])
   const description = useQuery({ queryKey: ['entity', selected], queryFn: () => api.entity(selected), enabled: Boolean(selected) })
@@ -232,7 +242,7 @@ export function MetamodelPage() {
 
   function invalidate(code?: string) {
     void queryClient.invalidateQueries({ queryKey: ['entities'] })
-    void queryClient.invalidateQueries({ queryKey: ['shared-types'] })
+    void queryClient.invalidateQueries({ queryKey: ['composed-types'] })
     if (code) {
       void queryClient.invalidateQueries({ queryKey: ['entity', code] })
       void queryClient.invalidateQueries({ queryKey: ['entity-versions', code] })
@@ -263,6 +273,15 @@ export function MetamodelPage() {
     onSuccess: result => { setLocalDraft(null); setNotice(`Черновая версия v${result.deleted_version} удалена`); setFormError(''); resetAttributeForm(); invalidate(selected) },
     onError: mutationError,
   })
+  const importPack = useMutation({
+    mutationFn: (file: File) => api.importContentPack(file),
+    onSuccess: report => {
+      setNotice(`Контент-пак ${report.pack} загружен: сущностей ${report.entities}, составных типов ${report.composed_types}${report.warnings.length ? `, предупреждений ${report.warnings.length}` : ''}`)
+      setFormError('')
+      invalidate()
+    },
+    onError: mutationError,
+  })
 
   function submitEntity(event: FormEvent) {
     event.preventDefault(); setFormError(''); setNotice('')
@@ -279,13 +298,15 @@ export function MetamodelPage() {
     return created
   }
   function attributeInputOf(attribute: Attribute): AttributeInput {
+    const inlineEnumOptions = attribute.data_type === 'enum' && !attribute.enum_type
+      ? jsonList(attribute.enum_options) : []
     return {
       code: attribute.code, name: attribute.name, data_type: attribute.data_type,
       required: attribute.required, match_key: attribute.match_key, unique_per_entity: attribute.unique_per_entity,
       personal_data: attribute.personal_data, multiple: attribute.multiple,
       ref_targets: attribute.data_type === 'ref' ? jsonList(attribute.ref_targets) : null,
-      enum_options: null,
-      enum_type: attribute.data_type === 'enum' ? attribute.enum_type : null,
+      enum_options: inlineEnumOptions.length ? inlineEnumOptions : null,
+      enum_type: attribute.data_type === 'enum' ? attribute.enum_type || null : null,
       composed_type: attribute.composed_type,
       validation: validationOf(attribute.validation),
       masking_policy: attribute.masking_policy,
@@ -298,14 +319,20 @@ export function MetamodelPage() {
     if (!codePattern.test(attributeForm.code)) return setFormError('Некорректный код атрибута')
     if (!attributeForm.name.trim()) return setFormError('Укажите название атрибута')
     if (!editing && localDraft?.attributes.some(attribute => attribute.code === attributeForm.code)) return setFormError('Атрибут уже есть в черновой версии')
-    if (attributeForm.dataType === 'enum' && !attributeForm.enumType) return setFormError('Выберите тип перечисления')
-    if (attributeForm.dataType === 'enum' && !enumTypes.data?.some(type => type.code === attributeForm.enumType)) return setFormError('Выберите существующий тип перечисления')
+    const inlineEnumOptions = parseEnumOptions(attributeForm.enumOptions)
+    if (attributeForm.dataType === 'enum' && !attributeForm.enumType && !inlineEnumOptions.length) {
+      return setFormError('Выберите тип перечисления или укажите варианты enum_options')
+    }
+    if (attributeForm.dataType === 'enum' && attributeForm.enumType
+      && !enumTypes.data?.some(type => type.code === attributeForm.enumType)) {
+      return setFormError('Выберите существующий тип перечисления')
+    }
     if (attributeForm.dataType === 'ref') {
       if (!attributeForm.refTargets.length) return setFormError('Выберите хотя бы одну целевую сущность')
       const known = new Set(entities.data?.map(entity => entity.code))
       if (attributeForm.refTargets.some(target => !known.has(target))) return setFormError('Ссылка содержит несуществующую сущность')
     }
-    if (attributeForm.dataType === 'composed' && !sharedTypes.data?.some(type => type.code === attributeForm.composedType)) return setFormError('Выберите существующий составной тип')
+    if (attributeForm.dataType === 'composed' && !composedTypes.data?.some(type => type.code === attributeForm.composedType)) return setFormError('Выберите существующий составной тип')
     if (attributeForm.maskingPolicy === 'partial' && attributeForm.dataType !== 'composed') return setFormError('Частичное маскирование доступно только для составного типа')
     if (attributeForm.maskingPolicy === 'partial' && !attributeForm.maskingFields.length) return setFormError('Выберите хотя бы одно поле для частичного маскирования')
     const regexSupported = regexDataTypes.includes(attributeForm.dataType)
@@ -332,10 +359,11 @@ export function MetamodelPage() {
     const attribute: Attribute = {
       id: existing?.id ?? 0, code: attributeForm.code, name: attributeForm.name, data_type: attributeForm.dataType,
       required: attributeForm.required, match_key: attributeForm.matchKey, unique_per_entity: attributeForm.unique,
-      personal_data: existing?.personal_data ?? false, multiple: attributeForm.multiple,
+      personal_data: Boolean(attributeForm.personalData), multiple: attributeForm.multiple,
       ref_targets: attributeForm.dataType === 'ref' ? JSON.stringify(attributeForm.refTargets) : null,
-      enum_options: null,
-      enum_type: attributeForm.dataType === 'enum' ? attributeForm.enumType : null,
+      enum_options: attributeForm.dataType === 'enum' && !attributeForm.enumType && inlineEnumOptions.length
+        ? JSON.stringify(inlineEnumOptions) : null,
+      enum_type: attributeForm.dataType === 'enum' ? attributeForm.enumType || null : null,
       composed_type: attributeForm.dataType === 'composed' ? attributeForm.composedType : null,
       validation: validation ? JSON.stringify(validation) : null,
       masking_policy: attributeForm.maskingPolicy,
@@ -356,10 +384,12 @@ export function MetamodelPage() {
     setEditing({ code: attribute.code, validation: attribute.validation })
     setAttributeForm({
       code: attribute.code, name: attribute.name, dataType: attribute.data_type,
-      enumType: attribute.enum_type || '', refTargets: jsonList(attribute.ref_targets),
+      enumType: attribute.enum_type || '', enumOptions: jsonList(attribute.enum_options).join(', '),
+      refTargets: jsonList(attribute.ref_targets),
       composedType: attribute.composed_type || '', regex: validationRegex(attribute.validation),
       required: attribute.required, matchKey: attribute.match_key, unique: attribute.unique_per_entity,
-      multiple: attribute.multiple, maskingPolicy: attribute.masking_policy || 'none',
+      multiple: attribute.multiple, personalData: attribute.personal_data,
+      maskingPolicy: attribute.masking_policy || 'none',
       maskingFields: jsonList(attribute.masking_fields),
     })
     setFormError(''); setNotice('')
@@ -394,10 +424,20 @@ export function MetamodelPage() {
   const draft = description.data?.draft ?? null
   const published = description.data?.published ?? null
   const draftView = localDraft ?? (draft ? { version: draft.version, attributes: draft.attributes } : null)
-  const maskingFieldOptions = sharedTypeFieldList(
-    (sharedTypes.data ?? []).find(type => type.code === attributeForm.composedType)?.fields ?? null,
+  const maskingFieldOptions = composedTypeFieldList(
+    (composedTypes.data ?? []).find(type => type.code === attributeForm.composedType)?.fields ?? null,
   )
-  return <><PageHeader title="Метамодель" description="Сущности, версии схемы и публикация физической модели" actions={<Button onClick={() => { setShowCreate(!showCreate); setFormError(''); setNotice('') }}><Plus className="h-4 w-4" />Новая сущность</Button>} />
+  return <><PageHeader title="Метамодель" description="Сущности, версии схемы и публикация физической модели" actions={<div className="flex items-center gap-2">
+    <input ref={packInputRef} type="file" accept=".zip,application/zip" className="hidden" aria-label="ZIP-архив" onChange={event => {
+      const file = event.target.files?.[0]
+      event.target.value = ''
+      if (file) importPack.mutate(file)
+    }} />
+    <Button variant="outline" onClick={() => packInputRef.current?.click()} disabled={importPack.isPending}>
+      {importPack.isPending ? 'Загрузка…' : 'Загрузить контент-пак'}
+    </Button>
+    <Button onClick={() => { setShowCreate(!showCreate); setFormError(''); setNotice('') }}><Plus className="h-4 w-4" />Новая сущность</Button>
+  </div>} />
     <div className="space-y-5 p-6">
       {(formError || notice) && <div className="fixed right-6 top-6 z-50 flex w-[420px] max-w-[calc(100vw-3rem)] flex-col gap-2">
         {formError && <ErrorAlert><div className="flex items-start justify-between gap-3"><span>{formError}</span><button type="button" className="text-red-700/70 hover:text-red-900" onClick={() => setFormError('')} aria-label="Закрыть">×</button></div></ErrorAlert>}
@@ -450,14 +490,24 @@ export function MetamodelPage() {
                         maskingFields: dataType === 'composed' ? attributeForm.maskingFields : [],
                         composedType: dataType === 'composed' ? attributeForm.composedType : '' })
                     }}>{dataTypes.map(type => <option key={type}>{type}</option>)}</Select></div></div>
-                  {attributeForm.dataType === 'enum' && <div>
-                    <Label>Тип перечисления</Label>
-                    <Select value={attributeForm.enumType} onChange={e => setAttributeForm({ ...attributeForm, enumType: e.target.value })}><option value="">Выберите enum-тип</option>{(enumTypes.data ?? []).filter(type => type.status !== 'archived' || type.code === attributeForm.enumType).map(type => <option key={type.code} value={type.code}>{type.code} — {type.name}{type.status === 'archived' ? ' (архив)' : ''}</option>)}</Select>
-                    {!enumTypes.data?.filter(type => type.status !== 'archived').length && <p className="mt-1 text-xs text-muted-foreground">Пока нет активных enum-типов. Создайте их на странице «Типы данных».</p>}
-                    {attributeForm.enumType && <p className="mt-1 text-xs text-muted-foreground">Варианты: {enumTypes.data?.find(type => type.code === attributeForm.enumType)?.options.join(', ') || '—'}</p>}
+                  {attributeForm.dataType === 'enum' && <div className="grid gap-3 md:grid-cols-2">
+                    <div>
+                      <Label>Тип перечисления</Label>
+                      <Select value={attributeForm.enumType} onChange={e => setAttributeForm({ ...attributeForm, enumType: e.target.value })}><option value="">Без enum-типа</option>{(enumTypes.data ?? []).filter(type => type.status !== 'archived' || type.code === attributeForm.enumType).map(type => <option key={type.code} value={type.code}>{type.code} — {type.name}{type.status === 'archived' ? ' (архив)' : ''}</option>)}</Select>
+                      {!enumTypes.data?.filter(type => type.status !== 'archived').length && <p className="mt-1 text-xs text-muted-foreground">Пока нет активных enum-типов. Создайте их на странице «Типы данных».</p>}
+                      {attributeForm.enumType && <p className="mt-1 text-xs text-muted-foreground">Варианты: {enumTypes.data?.find(type => type.code === attributeForm.enumType)?.options.join(', ') || '—'}</p>}
+                    </div>
+                    <div>
+                      <Label htmlFor="attribute-enum-options">Или inline enum_options</Label>
+                      <Input id="attribute-enum-options" className="mono" value={attributeForm.enumOptions}
+                        disabled={Boolean(attributeForm.enumType)}
+                        onChange={e => setAttributeForm({ ...attributeForm, enumOptions: e.target.value })}
+                        placeholder="active, archived" />
+                      <p className="mt-1 text-xs text-muted-foreground">Через запятую или с новой строки. Используется, если enum-тип не выбран.</p>
+                    </div>
                   </div>}
                   {attributeForm.dataType === 'ref' && <div><Label htmlFor="attribute-ref-targets">Целевые сущности</Label><Select id="attribute-ref-targets" multiple size={4} value={attributeForm.refTargets} onChange={e => setAttributeForm({ ...attributeForm, refTargets: Array.from(e.target.selectedOptions, option => option.value) })}>{entities.data?.map(entity => <option key={entity.code} value={entity.code}>{entity.code}</option>)}</Select><p className="mt-1 text-xs text-muted-foreground">Для нескольких целей удерживайте Ctrl или Cmd. Доступны только существующие сущности.</p></div>}
-                  {attributeForm.dataType === 'composed' && <div><Label htmlFor="attribute-composed-type">Составной тип</Label>{sharedTypes.isLoading ? <Loading label="Загрузка составных типов…" /> : sharedTypes.error ? <ErrorAlert>{errorText(sharedTypes.error)}</ErrorAlert> : <><Select id="attribute-composed-type" value={attributeForm.composedType} disabled={!sharedTypes.data?.length} onChange={e => setAttributeForm({ ...attributeForm, composedType: e.target.value, maskingFields: [] })}><option value="">Выберите структурированный тип</option>{(sharedTypes.data ?? []).filter(type => type.status !== 'archived' || type.code === attributeForm.composedType).map(type => <option key={type.code} value={type.code}>{type.code} — {type.name}{type.status === 'archived' ? ' (архив)' : ''}</option>)}</Select>{!sharedTypes.data?.filter(type => type.status !== 'archived').length && <p className="mt-1 text-xs text-muted-foreground">Нет активных структурированных типов. Создайте их на странице «Типы данных».</p>}</>}</div>}
+                  {attributeForm.dataType === 'composed' && <div><Label htmlFor="attribute-composed-type">Составной тип</Label>{composedTypes.isLoading ? <Loading label="Загрузка составных типов…" /> : composedTypes.error ? <ErrorAlert>{errorText(composedTypes.error)}</ErrorAlert> : <><Select id="attribute-composed-type" value={attributeForm.composedType} disabled={!composedTypes.data?.length} onChange={e => setAttributeForm({ ...attributeForm, composedType: e.target.value, maskingFields: [] })}><option value="">Выберите составной тип</option>{(composedTypes.data ?? []).filter(type => type.status !== 'archived' || type.code === attributeForm.composedType).map(type => <option key={type.code} value={type.code}>{type.code} — {type.name}{type.status === 'archived' ? ' (архив)' : ''}</option>)}</Select>{!composedTypes.data?.filter(type => type.status !== 'archived').length && <p className="mt-1 text-xs text-muted-foreground">Нет активных составных типов. Создайте их на странице «Типы данных».</p>}</>}</div>}
                   <div className="space-y-4 rounded-lg border bg-slate-50/70 p-4">
                     <div className="grid items-start gap-3 md:grid-cols-[120px_140px_190px_minmax(220px,1fr)]">
                       <div>
@@ -490,6 +540,23 @@ export function MetamodelPage() {
                           onChange={e => setAttributeForm({ ...attributeForm, regex: e.target.value })}
                           placeholder={regexSupported ? 'Например: ^\\d{10}$' : 'Недоступно для этого типа'} />
                       </div>
+                    </div>
+                    <div className="grid gap-3 border-t pt-3 md:grid-cols-3">
+                      <label className="flex items-center gap-2 text-sm text-slate-700">
+                        <input id="attribute-match-key" type="checkbox" className="h-4 w-4 accent-slate-700" checked={attributeForm.matchKey}
+                          onChange={e => setAttributeForm({ ...attributeForm, matchKey: e.target.checked })} />
+                        Ключ матчинга (match_key)
+                      </label>
+                      <label className="flex items-center gap-2 text-sm text-slate-700">
+                        <input id="attribute-unique" type="checkbox" className="h-4 w-4 accent-slate-700" checked={attributeForm.unique}
+                          onChange={e => setAttributeForm({ ...attributeForm, unique: e.target.checked })} />
+                        Уникальный в сущности (unique_per_entity)
+                      </label>
+                      <label className="flex items-center gap-2 text-sm text-slate-700">
+                        <input id="attribute-personal" type="checkbox" className="h-4 w-4 accent-slate-700" checked={attributeForm.personalData}
+                          onChange={e => setAttributeForm({ ...attributeForm, personalData: e.target.checked })} />
+                        Персональные данные (personal_data)
+                      </label>
                     </div>
                     <div className="flex justify-end gap-2 border-t pt-3">
                       <Button type="button" variant="outline" onClick={resetAttributeForm}>Отмена</Button>

@@ -59,7 +59,7 @@ public class ContentPackService {
             throw new ApiException("манифест контент-пака не содержит files в contents");
         }
 
-        List<NormalizedSharedType> sharedTypes = new ArrayList<>();
+        List<NormalizedComposedType> composedTypes = new ArrayList<>();
         List<NormalizedEntity> entities = new ArrayList<>();
         List<String> warnings = new ArrayList<>();
         Set<String> visited = new HashSet<>();
@@ -73,22 +73,25 @@ public class ContentPackService {
                 throw new ApiException("файл из contents отсутствует в архиве: " + relativePath);
             }
             Map<String, Object> document = map(readYaml(yaml, relativePath), relativePath);
-            if (document.containsKey("shared_types")) {
-                for (Object value : list(document.get("shared_types"), relativePath + ".shared_types")) {
-                    sharedTypes.add(normalizeSharedType(value, relativePath, warnings));
+            if (document.containsKey("composed_types")) {
+                for (Object value : list(document.get("composed_types"), relativePath + ".composed_types")) {
+                    composedTypes.add(normalizeComposedType(value, relativePath, warnings));
                 }
             } else if (document.containsKey("entity")) {
                 entities.add(normalizeEntity(document.get("entity"), relativePath, warnings));
             } else {
-                throw new ApiException(relativePath + ": ожидается entity или shared_types");
+                throw new ApiException(relativePath + ": ожидается entity или composed_types");
             }
         }
 
-        for (NormalizedSharedType sharedType : sharedTypes) {
-            if (repo.sharedTypeExists(sharedType.code())) {
-                throw ApiException.conflict("shared_type уже существует: " + sharedType.code());
+        for (NormalizedComposedType composedType : composedTypes) {
+            if (repo.composedTypeExists(composedType.code())) {
+                throw ApiException.conflict("составной тип уже существует: " + composedType.code());
             }
-            repo.insertSharedType(sharedType.code(), sharedType.name(), toJson(sharedType.fields()));
+            if (repo.dataTypeExists(composedType.code())) {
+                throw ApiException.conflict("код типа уже занят: " + composedType.code());
+            }
+            repo.insertComposedType(composedType.code(), composedType.name(), toJson(composedType.fields()));
         }
         for (NormalizedEntity entity : entities) {
             metamodel.createEntity(entity.code(), entity.name(), entity.kind(), entity.keyPrefix());
@@ -105,22 +108,22 @@ public class ContentPackService {
         return new ContentPackReport(
                 scalar(manifest.get("pack"), "manifest.pack"),
                 scalar(manifest.get("version"), "manifest.version"),
-                sharedTypes.size(), entities.size(), List.copyOf(warnings));
+                composedTypes.size(), entities.size(), List.copyOf(warnings));
     }
 
-    private NormalizedSharedType normalizeSharedType(Object value, String path, List<String> warnings) {
-        Map<String, Object> source = map(value, path + ".shared_types[]");
-        String code = string(source.get("code"), path + ".shared_type.code");
-        String name = string(source.get("name"), path + ".shared_type.name");
+    private NormalizedComposedType normalizeComposedType(Object value, String path, List<String> warnings) {
+        Map<String, Object> source = map(value, path + ".composed_types[]");
+        String code = string(source.get("code"), path + ".composed_type.code");
+        String name = string(source.get("name"), path + ".composed_type.name");
         List<Map<String, Object>> fields = new ArrayList<>();
-        for (Object field : list(source.get("fields"), path + ".shared_type.fields")) {
+        for (Object field : list(source.get("fields"), path + ".composed_type.fields")) {
             NormalizedAttribute attribute = normalizeAttribute(field, path + "." + code, Set.of(), warnings);
             fields.add(attributeMap(attribute));
         }
         if (fields.isEmpty()) {
-            throw new ApiException(path + "." + code + ": shared_type должен содержать fields");
+            throw new ApiException(path + "." + code + ": composed_type должен содержать fields");
         }
-        return new NormalizedSharedType(code, name, fields);
+        return new NormalizedComposedType(code, name, fields);
     }
 
     private NormalizedEntity normalizeEntity(Object value, String path, List<String> warnings) {
@@ -409,10 +412,10 @@ public class ContentPackService {
         }
     }
 
-    public record ContentPackReport(String pack, String version, int shared_types,
+    public record ContentPackReport(String pack, String version, int composed_types,
                                     int entities, List<String> warnings) {}
 
-    private record NormalizedSharedType(String code, String name, List<Map<String, Object>> fields) {}
+    private record NormalizedComposedType(String code, String name, List<Map<String, Object>> fields) {}
 
     private record NormalizedEntity(String code, String name, String kind, String keyPrefix,
                                     List<NormalizedAttribute> attributes) {}

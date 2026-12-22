@@ -14,7 +14,7 @@ import org.springframework.stereotype.Repository;
 
 /**
  * Доступ к метамодели (ADR-016): фиксированные реляционные таблицы
- * entity / entity_version / attribute / shared_type.
+ * entity / entity_version / attribute / composed_type.
  */
 @Repository
 public class MetamodelRepository {
@@ -25,7 +25,7 @@ public class MetamodelRepository {
     public record VersionRow(long id, long entityId, int version, String status,
                              OffsetDateTime publishedAt) {}
 
-    public record SharedTypeRow(String code, String name, String fields, String status) {}
+    public record ComposedTypeRow(String code, String name, String fields, String status) {}
 
     public record EnumTypeRow(String code, String name, String options, String status) {}
 
@@ -43,7 +43,7 @@ public class MetamodelRepository {
             rs.getLong("id"), rs.getLong("entity_id"), rs.getInt("version"), rs.getString("status"),
             rs.getObject("published_at", OffsetDateTime.class));
 
-    private static final RowMapper<SharedTypeRow> SHARED_TYPE_MAPPER = (rs, n) -> new SharedTypeRow(
+    private static final RowMapper<ComposedTypeRow> COMPOSED_TYPE_MAPPER = (rs, n) -> new ComposedTypeRow(
             rs.getString("code"), rs.getString("name"), rs.getString("fields"), rs.getString("status"));
 
     private static final RowMapper<EnumTypeRow> ENUM_TYPE_MAPPER = (rs, n) -> new EnumTypeRow(
@@ -91,83 +91,87 @@ public class MetamodelRepository {
         return jdbc.query("SELECT * FROM entity ORDER BY code", ENTITY_MAPPER);
     }
 
-    public void insertSharedType(String code, String name, String fields) {
-        jdbc.update("INSERT INTO shared_type (code, name, fields) VALUES (?, ?, ?::jsonb)",
+    public void insertComposedType(String code, String name, String fields) {
+        jdbc.update("INSERT INTO composed_type (code, name, fields) VALUES (?, ?, ?::jsonb)",
                 code, name, fields);
         jdbc.update("""
                 INSERT INTO data_type (code, name, kind, status, fields)
-                VALUES (?, ?, 'structured', 'active', ?::jsonb)
-                ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name, kind = 'structured', status = 'active', fields = EXCLUDED.fields, options = NULL
+                VALUES (?, ?, 'composed', 'active', ?::jsonb)
                 """, code, name, fields);
     }
 
-    public boolean sharedTypeExists(String code) {
+    public boolean dataTypeExists(String code) {
         return Boolean.TRUE.equals(jdbc.queryForObject(
-                "SELECT EXISTS (SELECT 1 FROM shared_type WHERE code = ?)", Boolean.class, code));
+                "SELECT EXISTS (SELECT 1 FROM data_type WHERE code = ?)", Boolean.class, code));
     }
 
-    public Optional<SharedTypeRow> findSharedType(String code) {
-        List<SharedTypeRow> rows = jdbc.query(
+    public boolean composedTypeExists(String code) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM composed_type WHERE code = ?)", Boolean.class, code));
+    }
+
+    public Optional<ComposedTypeRow> findComposedType(String code) {
+        List<ComposedTypeRow> rows = jdbc.query(
                 """
                 SELECT st.code, st.name, st.fields, COALESCE(dt.status, 'active') AS status
-                FROM shared_type st
+                FROM composed_type st
                 LEFT JOIN data_type dt ON dt.code = st.code
                 WHERE st.code = ?
-                """, SHARED_TYPE_MAPPER, code);
+                """, COMPOSED_TYPE_MAPPER, code);
         return rows.stream().findFirst();
     }
 
-    public void updateSharedType(String code, String name, String fields) {
-        jdbc.update("UPDATE shared_type SET name = ?, fields = ?::jsonb WHERE code = ?", name, fields, code);
+    public void updateComposedType(String code, String name, String fields) {
+        jdbc.update("UPDATE composed_type SET name = ?, fields = ?::jsonb WHERE code = ?", name, fields, code);
         jdbc.update("""
                 INSERT INTO data_type (code, name, kind, status, fields)
-                VALUES (?, ?, 'structured', 'active', ?::jsonb)
-                ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name, kind = 'structured', fields = EXCLUDED.fields, options = NULL
+                VALUES (?, ?, 'composed', 'active', ?::jsonb)
+                ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name, kind = 'composed', fields = EXCLUDED.fields, options = NULL
                 """, code, name, fields);
     }
 
-    public int archiveSharedType(String code) {
-        int updated = jdbc.update("UPDATE data_type SET status = 'archived' WHERE code = ? AND kind = 'structured'", code);
+    public int archiveComposedType(String code) {
+        int updated = jdbc.update("UPDATE data_type SET status = 'archived' WHERE code = ? AND kind = 'composed'", code);
         if (updated == 0) {
             jdbc.update("""
                     INSERT INTO data_type (code, name, kind, status, fields)
-                    SELECT code, name, 'structured', 'archived', fields FROM shared_type WHERE code = ?
+                    SELECT code, name, 'composed', 'archived', fields FROM composed_type WHERE code = ?
                     ON CONFLICT (code) DO UPDATE SET status = 'archived'
                     """, code);
         }
         return updated == 0 ? 1 : updated;
     }
 
-    public int unarchiveSharedType(String code) {
-        return jdbc.update("UPDATE data_type SET status = 'active' WHERE code = ? AND kind = 'structured'", code);
+    public int unarchiveComposedType(String code) {
+        return jdbc.update("UPDATE data_type SET status = 'active' WHERE code = ? AND kind = 'composed'", code);
     }
 
-    public int deleteSharedType(String code) {
-        int deleted = jdbc.update("DELETE FROM shared_type WHERE code = ?", code);
-        jdbc.update("DELETE FROM data_type WHERE code = ? AND kind = 'structured'", code);
+    public int deleteComposedType(String code) {
+        int deleted = jdbc.update("DELETE FROM composed_type WHERE code = ?", code);
+        jdbc.update("DELETE FROM data_type WHERE code = ? AND kind = 'composed'", code);
         return deleted;
     }
 
-    public int countAttributeUsagesBySharedType(String code) {
+    public int countAttributeUsagesByComposedType(String code) {
         Integer count = jdbc.queryForObject(
                 "SELECT COUNT(*) FROM attribute WHERE composed_type = ? OR type_code = ?", Integer.class, code, code);
         return count == null ? 0 : count;
     }
 
-    public int countSharedTypeFieldUsagesBySharedType(String code) {
+    public int countComposedTypeFieldUsagesByComposedType(String code) {
         Integer count = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM shared_type WHERE code <> ? AND EXISTS (SELECT 1 FROM jsonb_array_elements(fields) f WHERE f->>'composed_type' = ? OR f->>'data_type' = ?)",
+                "SELECT COUNT(*) FROM composed_type WHERE code <> ? AND EXISTS (SELECT 1 FROM jsonb_array_elements(fields) f WHERE f->>'composed_type' = ? OR f->>'data_type' = ?)",
                 Integer.class, code, code, code);
         return count == null ? 0 : count;
     }
 
-    public List<SharedTypeRow> listSharedTypes() {
+    public List<ComposedTypeRow> listComposedTypes() {
         return jdbc.query("""
                 SELECT st.code, st.name, st.fields, COALESCE(dt.status, 'active') AS status
-                FROM shared_type st
+                FROM composed_type st
                 LEFT JOIN data_type dt ON dt.code = st.code
                 ORDER BY st.code
-                """, SHARED_TYPE_MAPPER);
+                """, COMPOSED_TYPE_MAPPER);
     }
 
     public void insertEnumType(String code, String name, String options) {
@@ -175,7 +179,6 @@ public class MetamodelRepository {
         jdbc.update("""
                 INSERT INTO data_type (code, name, kind, status, options)
                 VALUES (?, ?, 'enum', 'active', ?::jsonb)
-                ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name, kind = 'enum', status = 'active', options = EXCLUDED.options, fields = NULL
                 """, code, name, options);
     }
 
@@ -240,9 +243,9 @@ public class MetamodelRepository {
                 """, ENUM_TYPE_MAPPER);
     }
 
-    public int countSharedTypeFieldUsagesByEnumType(String code) {
+    public int countComposedTypeFieldUsagesByEnumType(String code) {
         Integer count = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM shared_type WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(fields) f WHERE f->>'enum_type' = ? OR f->>'data_type' = ?)",
+                "SELECT COUNT(*) FROM composed_type WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(fields) f WHERE f->>'enum_type' = ? OR f->>'data_type' = ?)",
                 Integer.class, code, code);
         return count == null ? 0 : count;
     }

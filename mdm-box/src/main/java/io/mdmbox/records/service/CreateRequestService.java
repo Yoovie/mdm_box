@@ -78,27 +78,56 @@ public class CreateRequestService {
             return new CreateResponse("REJECTED", null, errors);
         }
 
-        // 3. Общие advisory locks сериализуют только запросы с пересекающимися match-ключами.
-        List<AttributeRow> matchAttributes = schema.stream()
-                .filter(AttributeRow::matchKey)
+        // 3. Общие advisory locks сериализуют запросы с пересекающимися match/unique-ключами.
+        List<AttributeRow> keyAttributes = schema.stream()
+                .filter(attr -> attr.matchKey() || attr.uniquePerEntity())
                 .sorted(Comparator.comparing(AttributeRow::code))
                 .toList();
-        for (AttributeRow attr : matchAttributes) {
+        for (AttributeRow attr : keyAttributes) {
+            if (!isKeyCandidate(attr)) {
+                continue;
+            }
             Object candidate = request.attributes().get(attr.code());
             if (candidate != null) {
-                lock(lockKey("match", String.valueOf(entity.id()), attr.code(), candidate.toString()));
+                records.lockKey(entity.id(), attr.code(), candidate.toString());
             }
         }
-        for (AttributeRow attr : matchAttributes) {
+        for (AttributeRow attr : schema.stream()
+                .filter(AttributeRow::matchKey)
+                .sorted(Comparator.comparing(AttributeRow::code))
+                .toList()) {
+            if (!isKeyCandidate(attr)) {
+                continue;
+            }
             Object candidate = request.attributes().get(attr.code());
             if (candidate == null) {
                 continue;
             }
-            var found = records.findGoldenKeysByMatch(entity.id(), attr.code(), candidate.toString());
-            if (!found.isEmpty()) {
-                String goldenKey = found.get(0);
-                logResult(request, "OK_EXISTING", goldenKey, null);
-                return new CreateResponse("OK_EXISTING", goldenKey, null);
+            var holders = records.findLiveKeyHolders(entity.id(), attr.code(), candidate.toString());
+            var currentHolder = holders.stream().filter(RecordRepository.KeyHolder::current)
+                    .findFirst().orElse(null);
+            if (currentHolder != null) {
+                logResult(request, "OK_EXISTING", currentHolder.goldenKey(), null);
+                return new CreateResponse("OK_EXISTING", currentHolder.goldenKey(), null);
+            }
+        }
+        for (AttributeRow attr : keyAttributes) {
+            if (!isKeyCandidate(attr)) {
+                continue;
+            }
+            Object candidate = request.attributes().get(attr.code());
+            if (candidate == null) {
+                continue;
+            }
+            var holders = records.findLiveKeyHolders(entity.id(), attr.code(), candidate.toString());
+            if (!holders.isEmpty()) {
+                RecordRepository.KeyHolder holder = holders.get(0);
+                throw ApiException.conflict(holder.current()
+                        ? "значение атрибута " + attributeLabel(attr) + " уже используется записью "
+                                + holder.goldenKey() + "; извините"
+                        : "значение атрибута " + attributeLabel(attr)
+                                + " уже зарезервировано записью " + holder.goldenKey()
+                                + " (будущая версия); извините");
             }
         }
 
@@ -126,6 +155,16 @@ public class CreateRequestService {
     }
 
     // ------------------------------------------------------------------
+
+    private boolean isKeyCandidate(AttributeRow attr) {
+        return !attr.multiple() && !"composed".equals(attr.dataType());
+    }
+
+    private String attributeLabel(AttributeRow attr) {
+        return attr.name() == null || attr.name().isBlank()
+                ? attr.code()
+                : "«" + attr.name() + "» (" + attr.code() + ")";
+    }
 
     private void validateIdentity(CreateRequest request) {
         if (request == null || request.source_system() == null || request.source_system().isBlank()

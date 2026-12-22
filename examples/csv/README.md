@@ -84,7 +84,7 @@ curl -X POST localhost:8080/api/records/import/csv/deactivations \
 - Множественные атрибуты (`contact`, `phones`) — JSON-массив в одной ячейке:
   `"[{""phone"":""+74951234567"",""email"":""le001@example.ru""}]"`.
 - Составные атрибуты (`legal_address`, `contact`, элементы `phones`) — JSON-объект
-  по полям соответствующего shared type.
+  по полям соответствующего составного типа.
 - Даты — `YYYY-MM-DD`, числа — с точкой в качестве разделителя.
 
 ## Матчинг и повторный импорт

@@ -122,13 +122,13 @@ class EndToEndTest {
         updateRecordService = new UpdateRecordService(mapper, metamodelRepo, records, outbox, validator);
         csvUpdateService = new CsvUpdateService(mapper, jdbc, metamodelRepo, records,
                 updateRecordService, transactions.getTransactionManager());
+        deactivationService = new DeactivationService(mapper, metamodelRepo, records, outbox);
         csvDeactivationService = new CsvDeactivationService(mapper, jdbc, metamodelRepo, records,
                 deactivationService, transactions.getTransactionManager());
         recordExportService = new RecordExportService(mapper, metamodelRepo, records,
                 new AttributeMasker(mapper), 1000);
         dataQualityService = new DataQualityService(mapper, new DataQualityRepository(jdbc),
                 metamodelRepo, records, 1000, 1000);
-        deactivationService = new DeactivationService(mapper, metamodelRepo, records, outbox);
         activationService = new RecordActivationService(
                 mapper, records, outbox, transactions.getTransactionManager());
         recordController = new RecordController(
@@ -209,11 +209,11 @@ class EndToEndTest {
     @Test
     void createDraftCopiesPublishedAttributesAndCanBePublishedDirectly() {
         jdbc.update("""
-                INSERT INTO shared_type (code, name, fields) VALUES ('draft_address', 'Адрес', ?::jsonb)
+                INSERT INTO composed_type (code, name, fields) VALUES ('draft_address', 'Адрес', ?::jsonb)
                 """, "[{\"code\":\"city\",\"name\":\"Город\",\"data_type\":\"string\"}]");
         jdbc.update("""
                 INSERT INTO data_type (code, name, kind, status, fields)
-                SELECT code, name, 'structured', 'active', fields FROM shared_type WHERE code = 'draft_address'
+                SELECT code, name, 'composed', 'active', fields FROM composed_type WHERE code = 'draft_address'
                 """);
         metamodelService.createEntity("draft_schema", "Схема для копирования", "flat", "DS");
         metamodelService.addAttribute("draft_schema", new AttributeSpec(
@@ -328,8 +328,8 @@ class EndToEndTest {
     @Test
     void generatedNamesFitPostgresLimitAndRemainDistinct() {
         String entityCode = "entity_" + "a".repeat(43);
-        String firstAttribute = "shared_prefix_" + "a".repeat(36);
-        String secondAttribute = "shared_prefix_" + "b".repeat(36);
+        String firstAttribute = "composed_prefix_" + "a".repeat(36);
+        String secondAttribute = "composed_prefix_" + "b".repeat(36);
         metamodelService.createEntity(entityCode, "Длинное имя", "flat", "LN");
         metamodelService.addAttribute(entityCode, new AttributeSpec(
                 firstAttribute, "Первый", "string", true, false, true, false, false,
@@ -414,7 +414,7 @@ class EndToEndTest {
     @Test
     void multipleAndNestedComposedValuesAreValidated() {
         jdbc.update("""
-                INSERT INTO shared_type (code, name, fields) VALUES ('phone_test', 'Телефон', ?::jsonb)
+                INSERT INTO composed_type (code, name, fields) VALUES ('phone_test', 'Телефон', ?::jsonb)
                 """, """
                 [
                   {"code":"kind","name":"Тип","data_type":"enum","required":true,
@@ -425,7 +425,7 @@ class EndToEndTest {
                 """);
         jdbc.update("""
                 INSERT INTO data_type (code, name, kind, status, fields)
-                SELECT code, name, 'structured', 'active', fields FROM shared_type WHERE code = 'phone_test'
+                SELECT code, name, 'composed', 'active', fields FROM composed_type WHERE code = 'phone_test'
                 """);
         metamodelService.createEntity("validated_contact", "Проверяемый контакт", "flat", "VC");
         metamodelService.addAttribute("validated_contact", new AttributeSpec(
@@ -480,7 +480,7 @@ class EndToEndTest {
     @Test
     void archivedTypesCannotBeUsedAndRegistryTracksTypeCodes() {
         metamodelService.createEnumType("status_test", "Статус", List.of("active", "closed"));
-        metamodelService.createSharedType("address_test", "Адрес",
+        metamodelService.createComposedType("address_test", "Адрес",
                 "[{\"code\":\"city\",\"name\":\"Город\",\"data_type\":\"string\"}]");
         metamodelService.createEntity("typed_entity", "Типизированная сущность", "flat", "TE");
         metamodelService.addAttribute("typed_entity", new AttributeSpec(
@@ -493,7 +493,7 @@ class EndToEndTest {
         // Реестр знает типы, атрибуты ссылаются на них через type_code.
         assertEquals("enum", jdbc.queryForObject(
                 "SELECT kind FROM data_type WHERE code = 'status_test'", String.class));
-        assertEquals("structured", jdbc.queryForObject(
+        assertEquals("composed", jdbc.queryForObject(
                 "SELECT kind FROM data_type WHERE code = 'address_test'", String.class));
         assertEquals("status_test", jdbc.queryForObject(
                 "SELECT type_code FROM attribute WHERE code = 'status'", String.class));
@@ -501,7 +501,7 @@ class EndToEndTest {
                 "SELECT type_code FROM attribute WHERE code = 'address'", String.class));
 
         metamodelService.archiveEnumType("status_test");
-        metamodelService.archiveSharedType("address_test");
+        metamodelService.archiveComposedType("address_test");
         assertEquals("archived", jdbc.queryForObject(
                 "SELECT status FROM data_type WHERE code = 'status_test'", String.class));
         assertEquals("archived", jdbc.queryForObject(
@@ -517,7 +517,7 @@ class EndToEndTest {
 
         // После восстановления типы снова доступны.
         metamodelService.unarchiveEnumType("status_test");
-        metamodelService.unarchiveSharedType("address_test");
+        metamodelService.unarchiveComposedType("address_test");
         assertEquals("active", jdbc.queryForObject(
                 "SELECT status FROM data_type WHERE code = 'status_test'", String.class));
         metamodelService.addAttribute("typed_entity", new AttributeSpec(
@@ -526,8 +526,44 @@ class EndToEndTest {
     }
 
     @Test
+    void typeCodesCannotShadowPrimitivesAndComposedFieldMetadataIsPreserved() {
+        assertThrows(ApiException.Conflict.class, () ->
+                metamodelService.createEnumType("string", "Подмена примитива", List.of("a")));
+        assertThrows(ApiException.Conflict.class, () ->
+                metamodelService.createComposedType("date", "Подмена даты",
+                        "[{\"code\":\"value\",\"name\":\"Значение\",\"data_type\":\"string\"}]"));
+        assertEquals("primitive", jdbc.queryForObject(
+                "SELECT kind FROM data_type WHERE code = 'string'", String.class));
+
+        metamodelService.createEnumType("choice_test", "Выбор", List.of("a", "b"));
+        assertThrows(ApiException.Conflict.class, () ->
+                metamodelService.createComposedType("choice_test", "Конфликт с enum",
+                        "[{\"code\":\"value\",\"name\":\"Значение\",\"data_type\":\"string\"}]"));
+
+        String fields = """
+                [
+                  {"code":"kind","name":"Тип","data_type":"enum","enum_options":["work","home"]},
+                  {"code":"phone","name":"Телефон","data_type":"string",
+                   "validation":{"regex":"^\\\\+?\\\\d+$"}}
+                ]
+                """;
+        metamodelService.createComposedType("contact_test", "Контакт", fields);
+        var created = metamodelService.composedTypes().stream()
+                .filter(type -> type.code().equals("contact_test")).findFirst().orElseThrow();
+        assertTrue(created.fields().contains("enum_options"));
+        assertTrue(created.fields().contains("validation"));
+        assertTrue(created.fields().contains("work"));
+
+        metamodelService.updateComposedType("contact_test", "Контакт обновлён", fields);
+        var updated = metamodelService.composedTypes().stream()
+                .filter(type -> type.code().equals("contact_test")).findFirst().orElseThrow();
+        assertTrue(updated.fields().contains("enum_options"));
+        assertTrue(updated.fields().contains("validation"));
+    }
+
+    @Test
     void maskingPoliciesHideValuesOnReadWithoutChangingStoredData() {
-        metamodelService.createSharedType("mask_address", "Адрес", """
+        metamodelService.createComposedType("mask_address", "Адрес", """
                 [
                   {"code":"city","name":"Город","data_type":"string"},
                   {"code":"street","name":"Улица","data_type":"string"},
@@ -1302,51 +1338,64 @@ class EndToEndTest {
 
     @Test
     void dataQualityRulesFindViolationsAndRespectArchiveFlag() {
+        metamodelService.createEntity("dq_entity", "DQ-сущность", "flat", "DQ");
+        metamodelService.addAttribute("dq_entity", new AttributeSpec(
+                "inn", "ИНН", "string", true, false, false, false, false,
+                null, null, null, null, null));
+        metamodelService.addAttribute("dq_entity", new AttributeSpec(
+                "name_full", "Наименование", "string", true, false, false, false, false,
+                null, null, null, null, null));
+        metamodelService.addAttribute("dq_entity", new AttributeSpec(
+                "status", "Статус", "string", false, false, false, false, false,
+                null, null, null, null, null));
+        metamodelService.publish("dq_entity");
+
         createRequestService.handle(new CreateRequest(
-                "erp", "dq-1", "legal_entity",
-                Map.of("inn", "7707083893", "name_full", "ООО Ромашка")));
+                "erp", "dq-1", "dq_entity",
+                Map.of("inn", "7707083893", "name_full", "ООО Ромашка", "status", "active")));
         createRequestService.handle(new CreateRequest(
-                "erp", "dq-2", "legal_entity",
-                Map.of("inn", "7801000005", "name_full", "АО Северный ветер")));
+                "erp", "dq-2", "dq_entity",
+                Map.of("inn", "7801000005", "name_full", "АО Северный ветер", "status", "active")));
         jdbc.update("""
                 UPDATE record SET updated_at = now() - interval '10 days'
-                WHERE entity_id = 1 AND golden_key = 'LE-000001'
+                WHERE entity_id = (SELECT id FROM entity WHERE code = 'dq_entity')
+                  AND golden_key = 'DQ-000001'
                 """);
 
-        dataQualityService.createRule(new RuleRequest("le_inn_12", "ИНН из 12 цифр",
-                "legal_entity", "inn", "regex", "error",
+        dataQualityService.createRule(new RuleRequest("dq_inn_12", "ИНН из 12 цифр",
+                "dq_entity", "inn", "regex", "error",
                 Map.of("pattern", "^\\d{12}$"), null, null));
-        dataQualityService.createRule(new RuleRequest("le_status_unique", "Уникальный статус",
-                "legal_entity", "status", "unique", "warning", Map.of(), null, null));
-        dataQualityService.createRule(new RuleRequest("le_fresh", "Свежесть записи",
-                "legal_entity", null, "freshness", "warning",
+        dataQualityService.createRule(new RuleRequest("dq_status_unique", "Уникальный статус",
+                "dq_entity", "status", "unique", "warning", Map.of(), null, null));
+        dataQualityService.createRule(new RuleRequest("dq_fresh", "Свежесть записи",
+                "dq_entity", null, "freshness", "warning",
                 Map.of("max_days", 1), null, null));
 
-        var run = dataQualityService.run(new RunRequest("legal_entity", false));
+        var run = dataQualityService.run(new RunRequest("dq_entity", false));
 
         assertEquals("completed", run.run().status());
         assertEquals(2, run.run().recordsChecked());
         assertEquals(3, run.run().rulesChecked());
         assertEquals(4, run.run().findings());
         assertEquals(2, run.run().errors());
-        assertTrue(run.findings().stream().anyMatch(f -> "le_inn_12".equals(f.ruleCode())
-                && "LE-000001".equals(f.goldenKey())));
-        assertTrue(run.findings().stream().anyMatch(f -> "le_fresh".equals(f.ruleCode())
+        assertTrue(run.findings().stream().anyMatch(f -> "dq_inn_12".equals(f.ruleCode())
+                && "DQ-000001".equals(f.goldenKey())));
+        assertTrue(run.findings().stream().anyMatch(f -> "dq_fresh".equals(f.ruleCode())
                 && f.message().contains("порог 1")));
-        assertTrue(run.findings().stream().anyMatch(f -> "le_status_unique".equals(f.ruleCode())
-                && f.message().contains("LE-000001") && f.message().contains("LE-000002")));
+        assertTrue(run.findings().stream().anyMatch(f -> "dq_status_unique".equals(f.ruleCode())
+                && f.message().contains("DQ-000001") && f.message().contains("DQ-000002")));
 
-        assertEquals(1, dataQualityService.history("legal_entity", 10).size());
+        assertEquals(1, dataQualityService.history("dq_entity", 10).size());
         assertEquals(run.findings().size(),
                 dataQualityService.getRun(run.run().id()).findings().size());
 
         transactions.executeWithoutResult(status -> deactivationService.handle(
-                "legal_entity", "LE-000002",
+                "dq_entity", "DQ-000002",
                 new DeactivationService.DeactivateRequest("erp", null, "steward", "тест")));
-        var withoutArchived = dataQualityService.run(new RunRequest("legal_entity", false));
+        var withoutArchived = dataQualityService.run(new RunRequest("dq_entity", false));
         assertEquals(1, withoutArchived.run().recordsChecked());
         assertEquals(2, withoutArchived.run().findings());
-        var withArchived = dataQualityService.run(new RunRequest("legal_entity", true));
+        var withArchived = dataQualityService.run(new RunRequest("dq_entity", true));
         assertEquals(2, withArchived.run().recordsChecked());
     }
 
@@ -1426,22 +1475,125 @@ class EndToEndTest {
 
         var record = records.findByGoldenKey(1L, "LE-000001").orElseThrow();
         assertEquals(1, records.findCurrentVersion(record).orElseThrow().version());
-        assertEquals(1, jdbc.queryForObject(
+        assertEquals(2, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM record_version WHERE record_id = ? AND entity_id = 1",
                 Integer.class, record.id()));
+        assertEquals("cancelled", recordController.versions("legal_entity", "LE-000001").get(0).state());
         assertTrue(jdbc.queryForObject(
                 "SELECT valid_to = 'infinity' FROM record_version WHERE id = ? AND entity_id = 1",
                 Boolean.class, record.currentVersionId()));
+        assertFalse(jdbc.queryForObject(
+                "SELECT is_current FROM record_version WHERE record_id = ? AND entity_id = 1 AND version = 2",
+                Boolean.class, record.id()));
+        assertNotNull(jdbc.queryForObject(
+                "SELECT cancelled_at FROM record_version WHERE record_id = ? AND entity_id = 1 AND version = 2",
+                OffsetDateTime.class, record.id()));
 
         UpdateRequest urgent = new UpdateRequest(
                 1, "erp", null, "steward", "срочное изменение", null,
                 Map.of("inn", "7707083893", "name_full", "ООО Ромашка Срочная"));
         var updated = transactions.execute(status -> updateRecordService.handle(
                 "legal_entity", "LE-000001", urgent));
-        assertEquals(2, updated.version());
-        assertEquals(2, recordController.getCurrent("legal_entity", "LE-000001").get("version"));
+        assertEquals(3, updated.version());
+        assertEquals(3, recordController.getCurrent("legal_entity", "LE-000001").get("version"));
         assertEquals(1, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM outbox_event WHERE event_type = 'Updated'", Integer.class));
+    }
+
+    @Test
+    void onlyApprovedVersionsCanBecomeCurrentAndBeReadAsOf() {
+        createRequestService.handle(new CreateRequest(
+                "erp", "workflow-1", "legal_entity",
+                Map.of("inn", "7707083893", "name_full", "ООО Ромашка")));
+        String validFrom = OffsetDateTime.now().plusDays(2).toString();
+        transactions.executeWithoutResult(status -> updateRecordService.handle(
+                "legal_entity", "LE-000001", new UpdateRequest(
+                        1, "erp", "workflow-update", "steward", "черновик", validFrom,
+                        Map.of("inn", "7707083893", "name_full", "ООО Ромашка Черновик"))));
+        jdbc.update(
+                """
+                UPDATE record_version
+                SET workflow_status = 'draft'
+                WHERE record_id = (SELECT id FROM record WHERE golden_key = 'LE-000001')
+                  AND entity_id = 1 AND version = 2
+                """);
+        jdbc.update(
+                """
+                UPDATE record_version
+                SET valid_from = now() - interval '1 minute'
+                WHERE record_id = (SELECT id FROM record WHERE golden_key = 'LE-000001')
+                  AND entity_id = 1 AND version = 2
+                """);
+        jdbc.update(
+                """
+                UPDATE record_version
+                SET valid_to = now() + interval '1 day'
+                WHERE record_id = (SELECT id FROM record WHERE golden_key = 'LE-000001')
+                  AND entity_id = 1 AND version = 1
+                """);
+
+        assertEquals(0, activationService.activateDueVersions());
+        var record = records.findByGoldenKey(1L, "LE-000001").orElseThrow();
+        assertEquals(1, records.findCurrentVersion(record).orElseThrow().version());
+        assertEquals(1, records.findVersionAsOf(record,
+                OffsetDateTime.now().plusHours(1).toString()).orElseThrow().version());
+        var history = recordController.versions("legal_entity", "LE-000001");
+        assertEquals("draft", history.get(0).workflow_status());
+        assertEquals("draft", history.get(0).state());
+        assertThrows(ApiException.Conflict.class, () ->
+                transactions.executeWithoutResult(status -> recordController.cancelScheduledVersion(
+                        "legal_entity", "LE-000001", 2)));
+    }
+
+    @Test
+    void updateRejectsConflictingMatchOrUniqueValueBeforeFutureActivation() {
+        createRequestService.handle(new CreateRequest(
+                "erp", "unique-1", "legal_entity",
+                Map.of("inn", "7707083893", "name_full", "ООО Ромашка")));
+        createRequestService.handle(new CreateRequest(
+                "erp", "unique-2", "legal_entity",
+                Map.of("inn", "7801000005", "name_full", "АО Северный ветер")));
+        String validFrom = OffsetDateTime.now().plusDays(2).toString();
+        var conflict = assertThrows(ApiException.Conflict.class, () ->
+                transactions.executeWithoutResult(status -> updateRecordService.handle(
+                        "legal_entity", "LE-000002", new UpdateRequest(
+                                1, "erp", null, "steward", "занятый ИНН", validFrom,
+                                Map.of("inn", "7707083893", "name_full", "АО Северный ветер")))));
+        assertTrue(conflict.getMessage().contains("уже используется записью LE-000001"));
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM record_version WHERE record_id = (SELECT id FROM record WHERE golden_key = 'LE-000002') AND version > 1",
+                Integer.class));
+    }
+
+    @Test
+    void plannedVersionReservesKeyFromOtherRecords() {
+        createRequestService.handle(new CreateRequest(
+                "erp", "reserve-1", "legal_entity",
+                Map.of("inn", "7707083893", "name_full", "ООО Ромашка")));
+        createRequestService.handle(new CreateRequest(
+                "erp", "reserve-2", "legal_entity",
+                Map.of("inn", "7801000005", "name_full", "АО Северный ветер")));
+        String reservedInn = "7801000099";
+        transactions.executeWithoutResult(status -> updateRecordService.handle(
+                "legal_entity", "LE-000001", new UpdateRequest(
+                        1, "erp", null, "steward", "план нового ИНН",
+                        OffsetDateTime.now().plusDays(2).toString(),
+                        Map.of("inn", reservedInn, "name_full", "ООО Ромашка План"))));
+
+        var createConflict = assertThrows(ApiException.Conflict.class, () ->
+                createRequestService.handle(new CreateRequest(
+                        "erp", "reserve-3", "legal_entity",
+                        Map.of("inn", reservedInn, "name_full", "Новая организация"))));
+        assertTrue(createConflict.getMessage().contains("«ИНН» (inn)"));
+        assertTrue(createConflict.getMessage().contains("зарезервировано записью LE-000001"));
+
+        var updateConflict = assertThrows(ApiException.Conflict.class, () ->
+                transactions.executeWithoutResult(status -> updateRecordService.handle(
+                        "legal_entity", "LE-000002", new UpdateRequest(
+                                1, "erp", null, "steward", "занятый будущий ИНН", null,
+                                Map.of("inn", reservedInn, "name_full", "АО Северный ветер")))));
+        assertTrue(updateConflict.getMessage().contains("«ИНН» (inn)"));
+        assertTrue(updateConflict.getMessage().contains("зарезервировано записью LE-000001"));
     }
 
     @Test
@@ -1583,6 +1735,10 @@ class EndToEndTest {
 
         assertEquals(List.of(3, 2, 1), history.stream()
                 .map(RecordController.RecordVersionItem::version).toList());
+        assertEquals("planned", history.get(0).state());
+        assertEquals("approved", history.get(0).workflow_status());
+        assertEquals("current", history.get(1).state());
+        assertEquals("expired", history.get(2).state());
         assertEquals("Версия 3", history.get(0).attributes().get("name_full").asText());
         assertEquals("planner", history.get(0).author());
         assertEquals("будущая версия", history.get(0).change_reason());
@@ -1597,10 +1753,10 @@ class EndToEndTest {
                 "manifest.yaml", """
                         pack: test-pack
                         version: 1.0
-                        contents: [shared.yaml, organization.yaml, account.yaml]
+                        contents: [composed.yaml, organization.yaml, account.yaml]
                         """,
-                "shared.yaml", """
-                        shared_types:
+                "composed.yaml", """
+                        composed_types:
                           - code: address
                             name: Адрес
                             fields:
@@ -1653,7 +1809,7 @@ class EndToEndTest {
         assertNotNull(report);
         assertEquals("test-pack", report.pack());
         assertEquals("1.0", report.version());
-        assertEquals(1, report.shared_types());
+        assertEquals(1, report.composed_types());
         assertEquals(2, report.entities());
         assertTrue(report.warnings().stream().anyMatch(warning -> warning.contains("checksum")));
         assertEquals(2, jdbc.queryForObject(
@@ -1682,10 +1838,10 @@ class EndToEndTest {
                 "manifest.yaml", """
                         pack: broken-pack
                         version: 1
-                        contents: [shared.yaml, broken.yaml]
+                        contents: [composed.yaml, broken.yaml]
                         """,
-                "shared.yaml", """
-                        shared_types:
+                "composed.yaml", """
+                        composed_types:
                           - {code: contact, name: Контакт, fields: [
                               {code: email, name: Email, data_type: string}]}
                         """,
@@ -1708,7 +1864,7 @@ class EndToEndTest {
         assertEquals(0, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM entity WHERE code = 'broken_entity'", Integer.class));
         assertEquals(0, jdbc.queryForObject(
-                "SELECT COUNT(*) FROM shared_type WHERE code = 'contact'", Integer.class));
+                "SELECT COUNT(*) FROM composed_type WHERE code = 'contact'", Integer.class));
     }
 
     @SuppressWarnings("unchecked")

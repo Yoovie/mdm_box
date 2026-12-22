@@ -21,13 +21,15 @@ public class RecordRepository {
                             Long currentVersionId) {}
 
     public record VersionRow(long id, long recordId, long entityVersionId, int version,
-                             String value, String validFrom, String validTo) {}
+                             String value, String validFrom, String validTo,
+                             String workflowStatus, String cancelledAt, boolean current) {}
 
     public record RecordListRow(long id, String goldenKey, String status, int version,
                                 long entityVersionId, String validFrom, String value) {}
 
     public record VersionHistoryRow(int version, long entityVersionId, String validFrom, String validTo,
-                                    String author, String changeReason, String value) {}
+                                    String author, String changeReason, String value,
+                                    String workflowStatus, String cancelledAt, boolean current) {}
 
     public record ExportVersionRow(int version, long entityVersionId, String validFrom, String validTo,
                                    String author, String changeReason, String createdAt, String value) {}
@@ -40,6 +42,8 @@ public class RecordRepository {
                                 String recordStatus, String validFrom, String validTo,
                                 String sourceSystem, String correlationId) {}
 
+    public record KeyHolder(String goldenKey, int version, boolean current) {}
+
     private static final RowMapper<RecordRow> RECORD_MAPPER = (rs, n) -> new RecordRow(
             rs.getLong("id"), rs.getLong("entity_id"), rs.getString("golden_key"),
             rs.getString("status"), rs.getObject("current_version_id", Long.class));
@@ -47,7 +51,9 @@ public class RecordRepository {
     private static final RowMapper<VersionRow> VERSION_MAPPER = (rs, n) -> new VersionRow(
             rs.getLong("id"), rs.getLong("record_id"), rs.getLong("entity_version_id"),
             rs.getInt("version"), rs.getString("value"),
-            rs.getString("valid_from"), rs.getString("valid_to"));
+            rs.getString("valid_from"), rs.getString("valid_to"),
+            rs.getString("workflow_status"), rs.getString("cancelled_at"),
+            rs.getBoolean("is_current"));
 
     private final JdbcTemplate jdbc;
 
@@ -86,8 +92,36 @@ public class RecordRepository {
 
     public void updateCurrentVersion(long entityId, long recordId, long versionId) {
         jdbc.update(
-                "UPDATE record SET current_version_id = ?, updated_at = now() WHERE id = ? AND entity_id = ?",
-                versionId, recordId, entityId);
+                """
+                UPDATE record_version
+                SET is_current = false
+                WHERE entity_id = ? AND record_id = ? AND is_current AND id <> ?
+                """,
+                entityId, recordId, versionId);
+        int updated = jdbc.update(
+                """
+                UPDATE record
+                SET current_version_id = ?, updated_at = now()
+                WHERE id = ? AND entity_id = ?
+                  AND EXISTS (
+                      SELECT 1 FROM record_version rv
+                      WHERE rv.id = ? AND rv.entity_id = ?
+                        AND rv.workflow_status = 'approved'
+                        AND rv.cancelled_at IS NULL
+                  )
+                """,
+                versionId, recordId, entityId, versionId, entityId);
+        if (updated == 0) {
+            throw new IllegalStateException(
+                    "нельзя сделать текущей неутверждённую или отменённую версию " + versionId);
+        }
+        jdbc.update(
+                """
+                UPDATE record_version
+                SET is_current = true
+                WHERE id = ? AND entity_id = ? AND workflow_status = 'approved' AND cancelled_at IS NULL
+                """,
+                versionId, entityId);
     }
 
     public void updateStatus(long entityId, long recordId, String status) {
@@ -116,8 +150,14 @@ public class RecordRepository {
         return rows.stream().findFirst();
     }
 
-    public void deleteVersion(long entityId, long versionId) {
-        jdbc.update("DELETE FROM record_version WHERE id = ? AND entity_id = ?", versionId, entityId);
+    public boolean cancelVersion(long entityId, long versionId) {
+        return jdbc.update(
+                """
+                UPDATE record_version
+                SET cancelled_at = now(), is_current = false
+                WHERE id = ? AND entity_id = ? AND cancelled_at IS NULL AND is_current = false
+                """,
+                versionId, entityId) > 0;
     }
 
     public void reopenVersion(long entityId, long versionId) {
@@ -126,12 +166,24 @@ public class RecordRepository {
                 versionId, entityId);
     }
 
+    public int nextVersionNumber(long entityId, long recordId) {
+        Integer next = jdbc.queryForObject(
+                """
+                SELECT COALESCE(MAX(version), 0) + 1
+                FROM record_version
+                WHERE entity_id = ? AND record_id = ?
+                """,
+                Integer.class, entityId, recordId);
+        return next == null ? 1 : next;
+    }
+
     public boolean hasPendingVersion(long entityId, long recordId, int currentVersion) {
         Boolean result = jdbc.queryForObject(
                 """
                 SELECT EXISTS (
                     SELECT 1 FROM record_version
                     WHERE entity_id = ? AND record_id = ? AND version > ?
+                      AND cancelled_at IS NULL AND workflow_status <> 'rejected'
                 )
                 """,
                 Boolean.class, entityId, recordId, currentVersion);
@@ -161,6 +213,9 @@ public class RecordRepository {
                 JOIN record_version rv
                   ON rv.record_id = r.id AND rv.entity_id = r.entity_id
                  AND rv.version > current.version
+                 AND rv.is_current = false
+                 AND rv.workflow_status = 'approved'
+                 AND rv.cancelled_at IS NULL
                 JOIN entity e ON e.id = r.entity_id
                 JOIN entity_version ev ON ev.id = rv.entity_version_id
                 WHERE r.status = 'active' AND rv.valid_from <= now()
@@ -186,6 +241,9 @@ public class RecordRepository {
                 JOIN record_version current
                   ON current.id = r.current_version_id AND current.entity_id = r.entity_id
                 WHERE r.entity_id = ?
+                  AND current.is_current
+                  AND current.workflow_status = 'approved'
+                  AND current.cancelled_at IS NULL
                 """);
         List<Object> args = new ArrayList<>();
         args.add(entityId);
@@ -198,8 +256,8 @@ public class RecordRepository {
             args.add(status);
         }
         for (var filter : new TreeMap<>(attributeFilters).entrySet()) {
-            sql.append(" AND current.value->>? = ?");
-            args.add(filter.getKey());
+            String code = jsonAttribute(filter.getKey());
+            sql.append(" AND current.value->>'").append(code).append("' = ?");
             args.add(filter.getValue());
         }
         sql.append(" ORDER BY r.id ASC LIMIT ?");
@@ -213,7 +271,8 @@ public class RecordRepository {
     public List<VersionHistoryRow> findVersionHistory(long entityId, long recordId) {
         return jdbc.query(
                 """
-                SELECT version, entity_version_id, valid_from, valid_to, author, change_reason, value
+                SELECT version, entity_version_id, valid_from, valid_to, author, change_reason, value,
+                       workflow_status, cancelled_at, is_current
                 FROM record_version
                 WHERE entity_id = ? AND record_id = ?
                 ORDER BY version DESC
@@ -221,7 +280,9 @@ public class RecordRepository {
                 (rs, n) -> new VersionHistoryRow(
                         rs.getInt("version"), rs.getLong("entity_version_id"),
                         rs.getString("valid_from"), rs.getString("valid_to"),
-                        rs.getString("author"), rs.getString("change_reason"), rs.getString("value")),
+                        rs.getString("author"), rs.getString("change_reason"), rs.getString("value"),
+                        rs.getString("workflow_status"), rs.getString("cancelled_at"),
+                        rs.getBoolean("is_current")),
                 entityId, recordId);
     }
 
@@ -232,6 +293,8 @@ public class RecordRepository {
                        created_at, value
                 FROM record_version
                 WHERE entity_id = ? AND record_id = ?
+                  AND workflow_status = 'approved'
+                  AND cancelled_at IS NULL
                 ORDER BY version ASC
                 """,
                 (rs, n) -> new ExportVersionRow(
@@ -251,6 +314,9 @@ public class RecordRepository {
                 JOIN record_version current
                   ON current.id = r.current_version_id AND current.entity_id = r.entity_id
                 WHERE r.entity_id = ?
+                  AND current.is_current
+                  AND current.workflow_status = 'approved'
+                  AND current.cancelled_at IS NULL
                 """);
         List<Object> args = new ArrayList<>();
         args.add(entityId);
@@ -283,16 +349,49 @@ public class RecordRepository {
         return rows.stream().findFirst();
     }
 
-    /** Точное совпадение по match-ключу среди текущих версий (MVP-матчинг). */
-    public List<String> findGoldenKeysByMatch(long entityId, String attributeCode, String value) {
-        return jdbc.queryForList(
+    /**
+     * Держатели значения ключевого атрибута среди живых версий:
+     * current-версия и approved-плановые будущие версии (ещё не активированные).
+     * Исторические/expired версии не учитываются.
+     */
+    public List<KeyHolder> findLiveKeyHolders(long entityId, String attributeCode, String value) {
+        String code = jsonAttribute(attributeCode);
+        return jdbc.query(
                 """
-                SELECT r.golden_key
+                SELECT r.golden_key, rv.version, rv.is_current
                 FROM record r
-                JOIN record_version rv ON rv.id = r.current_version_id
-                WHERE r.entity_id = ? AND rv.value->>? = ?
-                """,
-                String.class, entityId, attributeCode, value);
+                JOIN record_version current
+                  ON current.id = r.current_version_id AND current.entity_id = r.entity_id
+                JOIN record_version rv
+                  ON rv.record_id = r.id AND rv.entity_id = r.entity_id
+                WHERE r.entity_id = ?
+                  AND r.status = 'active'
+                  AND rv.workflow_status = 'approved'
+                  AND rv.cancelled_at IS NULL
+                  AND (rv.id = current.id OR rv.version > current.version)
+                  AND rv.value->>'%s' = ?
+                ORDER BY rv.is_current DESC, rv.version DESC
+                """.formatted(code),
+                (rs, n) -> new KeyHolder(rs.getString("golden_key"), rs.getInt("version"),
+                        rs.getBoolean("is_current")),
+                entityId, value);
+    }
+
+    /** Блокировка ключа матчинга/уникальности для сериализации create/update. */
+    public void lockKey(long entityId, String attributeCode, String value) {
+        String entity = String.valueOf(entityId);
+        String key = "match|" + entity.length() + ":" + entity
+                + "|" + attributeCode.length() + ":" + attributeCode
+                + "|" + value.length() + ":" + value;
+        jdbc.queryForObject(
+                "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", Object.class, key);
+    }
+
+    private String jsonAttribute(String code) {
+        if (code == null || !code.matches("^[a-z][a-z0-9_]{0,49}$")) {
+            throw new IllegalArgumentException("некорректный код атрибута для JSON-фильтра: " + code);
+        }
+        return code;
     }
 
     public Optional<VersionRow> findVersionById(long entityId, long versionId) {
@@ -315,6 +414,8 @@ public class RecordRepository {
                 """
                 SELECT * FROM record_version
                 WHERE record_id = ? AND entity_id = ?
+                  AND workflow_status = 'approved'
+                  AND cancelled_at IS NULL
                   AND valid_from <= ?::timestamptz AND valid_to > ?::timestamptz
                 ORDER BY version DESC
                 LIMIT 1

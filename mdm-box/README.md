@@ -77,7 +77,7 @@ curl -X DELETE localhost:8080/api/metamodel/entities/legal_entity/draft/attribut
 Атрибут поддерживает политику маскирования `masking_policy`: `none` (по умолчанию), `full` —
 значение скрывается целиком, `partial` — скрываются только перечисленные в `masking_fields`
 поля составного типа (`data_type: composed`). Политика «Частичное» допустима только для
-`composed`, а список полей сверяется с выбранным `shared_type`. Маскирование применяется
+`composed`, а список полей сверяется с выбранным `composed_type`. Маскирование применяется
 при чтении записей через API (`***`); в БД и в outbox значения остаются полными по ADR-007.
 
 Публикация в той же транзакции генерирует физику (ADR-003): партиции
@@ -93,14 +93,14 @@ view `v_legal_entity`. Имена объектов ограничены 63 ба�
 ```bash
 (cd '../MDM. Контент-пак' && zip -q /tmp/mdm-content-pack.zip ./*.yaml)
 curl -X POST localhost:8080/api/metamodel/content-pack -F file=@/tmp/mdm-content-pack.zip
-curl localhost:8080/api/metamodel/shared-types
+curl localhost:8080/api/metamodel/composed-types
 ```
 
-Файлы обрабатываются в порядке манифеста, shared types создаются первыми, затем все сущности,
+Файлы обрабатываются в порядке манифеста, составные типы создаются первыми, затем все сущности,
 их атрибуты и публикации. Импорт атомарен: неизвестный `ref_targets`, `composed_type` или ошибка
 YAML откатывает весь пакет. Списочные YAML-правила `validation` нормализуются в JSON-объект
 с `regex` и исходным `rules`. Неисполняемые правила (например, checksum), `default` и constraints
-не скрываются: они перечисляются в `warnings` отчёта. Доступные shared types возвращаются
+не скрываются: они перечисляются в `warnings` отчёта. Доступные составные типы возвращаются
 отдельным read-only API. Поле `multiple: true` поддерживается и в YAML, и в API атрибутов.
 В эталонном пакете `phone_typed` описывает тип и номер телефона; `legal_entity.phones` и
 `person.phones` — множественные composed-атрибуты этого типа.
@@ -128,7 +128,7 @@ curl -X POST localhost:8080/api/records/create-request \
 published-схеме, отклоняются с ошибкой `неизвестный атрибут: <code>`; это же правило
 действует при обновлении и CSV-импорте. Для `multiple=true` значение должно быть массивом,
 каждый элемент проверяется по типу, enum и regex; для немножественного атрибута массив
-запрещён. Composed-объекты валидируются рекурсивно по `shared_type.fields`: проверяются
+запрещён. Composed-объекты валидируются рекурсивно по `composed_type.fields`: проверяются
 обязательность, типы, regex, enum и отсутствие неизвестных полей на каждом уровне.
 Для `ref` значение должно быть golden key с префиксом одной из сущностей `ref_targets`;
 запись с этим ключом должна существовать (архивные записи разрешены). Проверки выполняются
@@ -236,6 +236,20 @@ curl -X DELETE localhost:8080/api/records/legal_entity/LE-000001/versions/2
 `valid_from` в прошлом — осознанное исправление valid-time: оно меняет ответы as-of
 за скорректированный период и требует непустого `change_reason`. Дата исправления
 не может быть раньше начала текущей версии.
+
+Статусы и состояние версии разделены (ADR-028):
+
+- `record.status`: `active | archived | merged_away`;
+- `record_version.workflow_status`: `draft | on_approval | approved | rejected`
+  (наружу отдаются только `approved`; существующие create/update/CSV-версии
+  создаются сразу `approved`);
+- временное состояние версии вычисляется: `planned` (утверждена, `valid_from` в будущем),
+  `current` (действует сейчас, `is_current = true`), `expired` (закрыта/история),
+  `cancelled` (запланированная версия отменена, `cancelled_at` заполнен и строка не удаляется).
+  Отмена запланированной версии сохраняет аудит и возвращает `current`-версии
+  `valid_to = infinity`.
+- Наружу по умолчанию отдаются только `record.status = active` + `approved` + `current`;
+  as-of не показывает неутверждённые и отменённые версии.
 
 Деактивация переводит запись `active → archived`, не создавая новую версию и не
 меняя valid-time. Событие `Deactivated` с полным снапшотом текущей версии пишется

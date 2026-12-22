@@ -1,5 +1,5 @@
 # Переиспользуемые составные типы (ADR-027: правильный путь = путь наименьшего сопротивления)
-shared_types:
+composed_types:
   - code: address
     name: Адрес
     fields:

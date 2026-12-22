@@ -82,13 +82,15 @@ public class UpdateRecordService {
         if (!errors.isEmpty()) {
             throw ApiException.unprocessable(String.join("; ", errors));
         }
+        lockKeyAttributes(entity, schema, request.attributes());
+        validateUniqueKeys(entity, goldenKey, schema, request.attributes());
 
         if (records.hasPendingVersion(entity.id(), record.id(), current.version())) {
             throw ApiException.conflict(
                     "есть запланированная версия; сначала дождитесь активации или отмените её");
         }
 
-        int nextVersion = current.version() + 1;
+        int nextVersion = records.nextVersionNumber(entity.id(), record.id());
         String validFrom = request.valid_from();
         Instant parsedValidFrom = validFrom == null ? null : parseValidFrom(validFrom);
         Instant now = Instant.now();
@@ -132,9 +134,66 @@ public class UpdateRecordService {
         RecordRepository.VersionRow scheduled = records.findVersion(entity.id(), record.id(), version)
                 .orElseThrow(() -> ApiException.notFound(
                         "версия %d записи %s".formatted(version, goldenKey)));
+        if (scheduled.cancelledAt() != null) {
+            throw ApiException.conflict("версия %d уже отменена".formatted(version));
+        }
+        if (!"approved".equals(scheduled.workflowStatus())) {
+            throw ApiException.conflict(
+                    "можно отменить только утверждённую запланированную версию; статус: "
+                            + scheduled.workflowStatus());
+        }
 
-        records.deleteVersion(entity.id(), scheduled.id());
+        if (!records.cancelVersion(entity.id(), scheduled.id())) {
+            throw ApiException.conflict("версия %d уже отменена или является текущей".formatted(version));
+        }
         records.reopenVersion(entity.id(), current.id());
+    }
+
+    private void lockKeyAttributes(EntityRow entity, List<AttributeRow> schema,
+                                   Map<String, Object> attributes) {
+        schema.stream()
+                .filter(attribute -> attribute.matchKey() || attribute.uniquePerEntity())
+                .filter(attribute -> !attribute.multiple()
+                        && !"composed".equals(attribute.dataType()))
+                .sorted(java.util.Comparator.comparing(AttributeRow::code))
+                .forEach(attribute -> {
+                    Object value = attributes.get(attribute.code());
+                    if (value != null) {
+                        records.lockKey(entity.id(), attribute.code(), value.toString());
+                    }
+                });
+    }
+
+    private void validateUniqueKeys(EntityRow entity, String goldenKey,
+                                    List<AttributeRow> schema, Map<String, Object> attributes) {
+        for (AttributeRow attribute : schema.stream()
+                .filter(item -> item.matchKey() || item.uniquePerEntity())
+                .filter(item -> !item.multiple() && !"composed".equals(item.dataType()))
+                .sorted(java.util.Comparator.comparing(AttributeRow::code))
+                .toList()) {
+            Object value = attributes.get(attribute.code());
+            if (value == null) {
+                continue;
+            }
+            var holders = records.findLiveKeyHolders(entity.id(), attribute.code(), value.toString());
+            var conflict = holders.stream()
+                    .filter(holder -> !holder.goldenKey().equals(goldenKey))
+                    .findFirst().orElse(null);
+            if (conflict != null) {
+                throw ApiException.conflict(conflict.current()
+                        ? "значение атрибута " + attributeLabel(attribute) + " уже используется записью "
+                                + conflict.goldenKey() + "; извините"
+                        : "значение атрибута " + attributeLabel(attribute)
+                                + " уже зарезервировано записью " + conflict.goldenKey()
+                                + " (будущая версия); извините");
+            }
+        }
+    }
+
+    private String attributeLabel(AttributeRow attr) {
+        return attr.name() == null || attr.name().isBlank()
+                ? attr.code()
+                : "«" + attr.name() + "» (" + attr.code() + ")";
     }
 
     private Instant parseValidFrom(String validFrom) {

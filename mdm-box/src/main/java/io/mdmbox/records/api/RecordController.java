@@ -1,5 +1,6 @@
 package io.mdmbox.records.api;
 
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.LinkedHashMap;
@@ -47,11 +48,13 @@ import io.mdmbox.records.store.RecordRepository.VersionRow;
 public class RecordController {
 
     private static final Set<String> LIST_PARAMETERS = Set.of("limit", "cursor", "status");
+    private static final Set<String> RECORD_STATUSES = Set.of("active", "archived", "merged_away");
 
     public record RecordListItem(String golden_key, String status, int version,
                                  String valid_from, JsonNode attributes) {}
     public record RecordListResponse(List<RecordListItem> items, Long next_cursor) {}
     public record RecordVersionItem(int version, String valid_from, String valid_to,
+                                    String workflow_status, String state,
                                     long entity_version_id, String author, String change_reason,
                                     JsonNode attributes) {}
 
@@ -119,6 +122,9 @@ public class RecordController {
                                    @RequestParam Map<String, String> query) {
         EntityRow entityRow = metamodel.findEntityByCode(entity)
                 .orElseThrow(() -> ApiException.notFound("сущность " + entity));
+        if (status != null && !status.isBlank() && !RECORD_STATUSES.contains(status)) {
+            throw new ApiException("неизвестный статус записи: " + status);
+        }
         List<AttributeRow> schema = metamodel.findPublished(entityRow.id())
                 .map(version -> metamodel.attributesOf(version.id())).orElse(List.of());
         Map<String, String> attributeFilters = new LinkedHashMap<>();
@@ -154,6 +160,9 @@ public class RecordController {
         RecordRow record = findRecord(entity, goldenKey);
         return records.findVersionHistory(record.entityId(), record.id()).stream()
                 .map(version -> new RecordVersionItem(version.version(), version.validFrom(), version.validTo(),
+                        version.workflowStatus(),
+                        versionState(version.workflowStatus(), version.cancelledAt(), version.current(),
+                                version.validFrom()),
                         version.entityVersionId(), version.author(), version.changeReason(),
                         readMaskedAttributes(version.value(), goldenKey, version.entityVersionId())))
                 .toList();
@@ -199,10 +208,34 @@ public class RecordController {
                 "golden_key", record.goldenKey(),
                 "record_status", record.status(),
                 "version", version.version(),
+                "workflow_status", version.workflowStatus(),
+                "state", versionState(version.workflowStatus(), version.cancelledAt(), version.current(),
+                        version.validFrom()),
                 "entity_version_id", version.entityVersionId(),
                 "valid_from", version.validFrom(),
                 "valid_to", version.validTo(),
                 "attributes", readMaskedAttributes(version.value(), record.goldenKey(), version.entityVersionId()));
+    }
+
+    private String versionState(String workflowStatus, String cancelledAt, boolean current,
+                                String validFrom) {
+        if (cancelledAt != null) {
+            return "cancelled";
+        }
+        if (workflowStatus != null && !"approved".equals(workflowStatus)) {
+            return workflowStatus;
+        }
+        if (current) {
+            return "current";
+        }
+        try {
+            String normalized = validFrom.replace(' ', 'T')
+                    .replaceFirst("([+-]\\d{2})$", "$1:00");
+            return OffsetDateTime.parse(normalized).toInstant().isAfter(Instant.now())
+                    ? "planned" : "expired";
+        } catch (RuntimeException e) {
+            return "expired";
+        }
     }
 
     private JsonNode readMaskedAttributes(String value, String goldenKey, long entityVersionId) {

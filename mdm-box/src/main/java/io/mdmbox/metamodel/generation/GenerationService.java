@@ -95,7 +95,7 @@ public class GenerationService {
         adoptExistingIndexes(entityId, entityVersionId, versionTable);
         Set<String> currentIndexes = new HashSet<>();
         for (AttributeRow attr : attributes) {
-            if (!isScalar(attr.dataType())) {
+            if (!isScalar(attr.dataType()) || attr.multiple()) {
                 continue;
             }
             String prefix;
@@ -112,7 +112,7 @@ public class GenerationService {
             String index = objectName(prefix + code + "_" + attr.code());
             currentIndexes.add(index);
             String expr = "(value->>'%s')".formatted(attr.code());
-            jdbc.execute("CREATE %sINDEX IF NOT EXISTS %s ON %s (%s) WHERE valid_to = 'infinity'"
+            jdbc.execute("CREATE %sINDEX IF NOT EXISTS %s ON %s (%s) WHERE is_current AND workflow_status = 'approved'"
                     .formatted(unique ? "UNIQUE " : "", index, versionTable, expr));
             register(entityId, entityVersionId, "index", index);
         }
@@ -200,7 +200,7 @@ public class GenerationService {
 
     private boolean isScalar(String dataType) {
         return switch (dataType) {
-            case "string", "integer", "decimal", "boolean", "date", "timestamp", "enum" -> true;
+            case "string", "integer", "decimal", "boolean", "date", "timestamp", "enum", "ref" -> true;
             default -> false;
         };
     }
