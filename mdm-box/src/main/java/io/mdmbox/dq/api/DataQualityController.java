@@ -16,11 +16,11 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import io.mdmbox.dq.service.DataQualityService;
+import io.mdmbox.dq.service.DataQualityService.FindingPage;
 import io.mdmbox.dq.service.DataQualityService.RuleRequest;
 import io.mdmbox.dq.service.DataQualityService.RuleView;
 import io.mdmbox.dq.service.DataQualityService.RunRequest;
 import io.mdmbox.dq.service.DataQualityService.RunSummary;
-import io.mdmbox.dq.service.DataQualityService.RunView;
 
 @RestController
 @RequestMapping("/api/checks")
@@ -55,7 +55,7 @@ public class DataQualityController {
     }
 
     @PostMapping("/runs")
-    public ResponseEntity<RunView> run(@RequestBody(required = false) RunRequest request) {
+    public ResponseEntity<RunSummary> run(@RequestBody(required = false) RunRequest request) {
         return ResponseEntity.status(HttpStatus.CREATED).body(checks.run(request));
     }
 
@@ -66,7 +66,14 @@ public class DataQualityController {
     }
 
     @GetMapping("/runs/{id}")
-    public RunView run(@PathVariable UUID id) {
+    public RunSummary run(@PathVariable UUID id) {
         return checks.getRun(id);
+    }
+
+    @GetMapping("/runs/{id}/findings")
+    public FindingPage findings(@PathVariable UUID id,
+                                @RequestParam(defaultValue = "100") int limit,
+                                @RequestParam(required = false) Long cursor) {
+        return checks.findings(id, limit, cursor);
     }
 }

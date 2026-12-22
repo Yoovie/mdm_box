@@ -164,6 +164,14 @@ E2E создаёт собственную сущность `ui_vendor_*` и **з
 - CSV create-request: каждая строка выполняется в отдельной транзакции, ошибка
   строки не откатывает соседние строки и `PENDING`-заявки; отчёт содержит
   `total`, `succeeded`, `pending`, `rejected`, `failed` (ADR-034).
+- DQ (ADR-037): правило создаётся по одному (`POST /api/checks/rules`), дубль — 409.
+  `POST /api/checks/runs` и `GET /runs/{id}` возвращают `RunSummary`; failed-запуски
+  сохраняются с `error_message` без частичных findings; `GET /runs/{id}/findings`
+  — keyset-пагинация (`limit` по умолчанию 100, cap 500). `ref_exists` использует
+  `ref_targets` из версии метамодели записи. `RunSummary.errors` — число error-findings.
+  Публикация новой версии метамодели создаёт `steward_task` (`dq_rule_review`) для
+  затронутых активных DQ-правил и возвращает `dq_tasks_created`; решения стюарда —
+  `/api/steward/tasks` (`resolve`/`reject`, автор и причина обязательны).
 - Создание следующей draft-версии метамодели копирует атрибуты published. До публикации
   атрибуты draft можно добавлять, изменять и удалять через `/draft/attributes`; published
   и superseded неизменны.

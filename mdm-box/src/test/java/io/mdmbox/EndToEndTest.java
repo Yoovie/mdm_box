@@ -65,10 +65,12 @@ import io.mdmbox.records.service.RecordActivationService;
 import io.mdmbox.records.service.CreateRequestService.CreateRequest;
 import io.mdmbox.records.service.RecordValidator;
 import io.mdmbox.records.service.StewardService;
+import io.mdmbox.records.service.StewardTaskService;
 import io.mdmbox.records.service.UpdateRecordService;
 import io.mdmbox.records.service.UpdateRecordService.UpdateRequest;
 import io.mdmbox.records.store.PendingRequestRepository;
 import io.mdmbox.records.store.RecordRepository;
+import io.mdmbox.records.store.StewardTaskRepository;
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
 
 /**
@@ -90,6 +92,8 @@ class EndToEndTest {
     private DeactivationService deactivationService;
     private RecordActivationService activationService;
     private StewardService stewardService;
+    private StewardTaskService stewardTaskService;
+    private StewardTaskRepository stewardTasks;
     private PendingRequestRepository pendingRequests;
     private RecordValidator validator;
     private OutboxController outboxController;
@@ -117,7 +121,11 @@ class EndToEndTest {
         records = new RecordRepository(jdbc);
         OutboxService outbox = new OutboxService(jdbc, mapper);
         outboxController = new OutboxController(jdbc, mapper);
-        metamodelService = new MetamodelService(metamodelRepo, new GenerationService(jdbc), mapper);
+        DataQualityRepository dataQualityRepository = new DataQualityRepository(jdbc);
+        stewardTasks = new StewardTaskRepository(jdbc);
+        stewardTaskService = new StewardTaskService(mapper, stewardTasks, dataQualityRepository);
+        metamodelService = new MetamodelService(metamodelRepo, new GenerationService(jdbc), mapper,
+                stewardTaskService);
         contentPackService = new ContentPackService(metamodelService, metamodelRepo, mapper);
         validator = new RecordValidator(mapper, metamodelRepo, records);
         createRequestService = new CreateRequestService(
@@ -135,8 +143,8 @@ class EndToEndTest {
                 deactivationService, transactions.getTransactionManager());
         recordExportService = new RecordExportService(mapper, metamodelRepo, records,
                 new AttributeMasker(mapper), 1000);
-        dataQualityService = new DataQualityService(mapper, new DataQualityRepository(jdbc),
-                metamodelRepo, records, 1000, 1000);
+        dataQualityService = new DataQualityService(mapper, dataQualityRepository,
+                metamodelRepo, records, transactions.getTransactionManager(), 1000, 1000);
         activationService = new RecordActivationService(
                 mapper, records, outbox, transactions.getTransactionManager());
         recordController = new RecordController(
@@ -1575,30 +1583,31 @@ class EndToEndTest {
 
         var run = dataQualityService.run(new RunRequest("dq_entity", false));
 
-        assertEquals("completed", run.run().status());
-        assertEquals(2, run.run().recordsChecked());
-        assertEquals(3, run.run().rulesChecked());
-        assertEquals(4, run.run().findings());
-        assertEquals(2, run.run().errors());
-        assertTrue(run.findings().stream().anyMatch(f -> "dq_inn_12".equals(f.ruleCode())
+        assertEquals("completed", run.status());
+        assertEquals(2, run.recordsChecked());
+        assertEquals(3, run.rulesChecked());
+        assertEquals(4, run.findings());
+        assertEquals(2, run.errors());
+        var runFindings = dataQualityService.findings(run.id(), 100, null).items();
+        assertTrue(runFindings.stream().anyMatch(f -> "dq_inn_12".equals(f.ruleCode())
                 && "DQ-000001".equals(f.goldenKey())));
-        assertTrue(run.findings().stream().anyMatch(f -> "dq_fresh".equals(f.ruleCode())
+        assertTrue(runFindings.stream().anyMatch(f -> "dq_fresh".equals(f.ruleCode())
                 && f.message().contains("порог 1")));
-        assertTrue(run.findings().stream().anyMatch(f -> "dq_status_unique".equals(f.ruleCode())
+        assertTrue(runFindings.stream().anyMatch(f -> "dq_status_unique".equals(f.ruleCode())
                 && f.message().contains("DQ-000001") && f.message().contains("DQ-000002")));
 
         assertEquals(1, dataQualityService.history("dq_entity", 10).size());
-        assertEquals(run.findings().size(),
-                dataQualityService.getRun(run.run().id()).findings().size());
+        assertEquals(runFindings.size(),
+                dataQualityService.findings(run.id(), 100, null).items().size());
 
         transactions.executeWithoutResult(status -> deactivationService.handle(
                 "dq_entity", "DQ-000002",
                 new DeactivationService.DeactivateRequest("erp", null, "steward", "тест")));
         var withoutArchived = dataQualityService.run(new RunRequest("dq_entity", false));
-        assertEquals(1, withoutArchived.run().recordsChecked());
-        assertEquals(2, withoutArchived.run().findings());
+        assertEquals(1, withoutArchived.recordsChecked());
+        assertEquals(2, withoutArchived.findings());
         var withArchived = dataQualityService.run(new RunRequest("dq_entity", true));
-        assertEquals(2, withArchived.run().recordsChecked());
+        assertEquals(2, withArchived.recordsChecked());
     }
 
     @Test
@@ -1617,7 +1626,7 @@ class EndToEndTest {
                 "dq_ref", "target", "ref_exists", "error", Map.of(), null, null));
 
         assertEquals(0, dataQualityService.run(
-                new RunRequest("dq_ref", false)).run().findings());
+                new RunRequest("dq_ref", false)).findings());
 
         jdbc.update("""
                 UPDATE record_version SET value = jsonb_set(value, '{target}', '"LE-999999"')
@@ -1625,8 +1634,9 @@ class EndToEndTest {
                   AND entity_id = (SELECT id FROM entity WHERE code = 'dq_ref')
                 """);
         var broken = dataQualityService.run(new RunRequest("dq_ref", false));
-        assertEquals(1, broken.run().findings());
-        assertTrue(broken.findings().get(0).message().contains("LE-999999"));
+        assertEquals(1, broken.findings());
+        var brokenFindings = dataQualityService.findings(broken.id(), 100, null).items();
+        assertTrue(brokenFindings.get(0).message().contains("LE-999999"));
     }
 
     @Test
@@ -1658,6 +1668,136 @@ class EndToEndTest {
         assertTrue(dataQualityService.listRules("legal_entity", "active").isEmpty());
         assertThrows(ApiException.class,
                 () -> dataQualityService.run(new RunRequest("legal_entity", false)));
+    }
+
+    @Test
+    void dataQualityFailedRunIsPersistedWithoutPartialFindings() {
+        createRequestService.handle(new CreateRequest(
+                "erp", "dq-fail-1", "legal_entity",
+                Map.of("inn", "7707083891", "name_full", "ООО Первая")));
+        createRequestService.handle(new CreateRequest(
+                "erp", "dq-fail-2", "legal_entity",
+                Map.of("inn", "7707083892", "name_full", "ООО Вторая")));
+        var limited = new DataQualityService(mapper, new DataQualityRepository(jdbc),
+                new MetamodelRepository(jdbc), records, transactions.getTransactionManager(),
+                1000, 1);
+        limited.createRule(new RuleRequest("le_inn_12", "ИНН из 12 цифр",
+                "legal_entity", "inn", "regex", "error",
+                Map.of("pattern", "^\\d{12}$"), null, null));
+
+        assertThrows(ApiException.Unprocessable.class, () ->
+                limited.run(new RunRequest("legal_entity", false)));
+
+        var history = dataQualityService.history("legal_entity", 10);
+        assertEquals(1, history.size());
+        assertEquals("failed", history.get(0).status());
+        assertTrue(history.get(0).errorMessage().contains("слишком много нарушений"));
+        assertEquals(0, history.get(0).findings());
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM dq_finding", Integer.class));
+        assertTrue(dataQualityService.findings(history.get(0).id(), 100, null).items().isEmpty());
+        assertEquals("failed", dataQualityService.getRun(history.get(0).id()).status());
+    }
+
+    @Test
+    void dataQualityFindingsUseCursorPagination() {
+        for (int i = 1; i <= 3; i++) {
+            createRequestService.handle(new CreateRequest(
+                    "erp", "dq-page-" + i, "legal_entity",
+                    Map.of("inn", "770708389" + i, "name_full", "ООО " + i)));
+        }
+        dataQualityService.createRule(new RuleRequest("le_inn_12", "ИНН из 12 цифр",
+                "legal_entity", "inn", "regex", "error",
+                Map.of("pattern", "^\\d{12}$"), null, null));
+
+        var run = dataQualityService.run(new RunRequest("legal_entity", false));
+        assertEquals(3, run.findings());
+        var first = dataQualityService.findings(run.id(), 2, null);
+        assertEquals(2, first.items().size());
+        assertTrue(first.next_cursor() != null);
+        var second = dataQualityService.findings(run.id(), 2, first.next_cursor());
+        assertEquals(1, second.items().size());
+        assertEquals(null, second.next_cursor());
+        assertEquals(3, java.util.stream.Stream.concat(
+                first.items().stream(), second.items().stream())
+                .map(f -> f.goldenKey()).distinct().count());
+    }
+
+    @Test
+    void dataQualityRefExistsUsesRecordEntityVersionSchema() {
+        createRequestService.handle(new CreateRequest(
+                "erp", "dq-ref-target", "legal_entity",
+                Map.of("inn", "7707083893", "name_full", "ООО Цель")));
+        metamodelService.createEntity("dq_other", "Другая цель", "flat", "DO");
+        metamodelService.addAttribute("dq_other", new AttributeSpec(
+                "name", "Название", "string", true, false, false, false, false,
+                null, null, null, null, null));
+        metamodelService.publish("dq_other");
+        createRequestService.handle(new CreateRequest(
+                "erp", "dq-other-1", "dq_other", Map.of("name", "Другая")));
+
+        metamodelService.createEntity("dq_ref_v", "Ссылка версии", "flat", "DV");
+        metamodelService.addAttribute("dq_ref_v", new AttributeSpec(
+                "target", "Цель", "ref", true, false, false, false, false,
+                "[\"legal_entity\"]", null, null, null, null));
+        metamodelService.publish("dq_ref_v");
+        createRequestService.handle(new CreateRequest(
+                "erp", "dq-ref-v1", "dq_ref_v", Map.of("target", "LE-000001")));
+        dataQualityService.createRule(new RuleRequest("dq_ref_v_exists", "Цель существует",
+                "dq_ref_v", "target", "ref_exists", "error", Map.of(), null, null));
+        assertEquals(0, dataQualityService.run(
+                new RunRequest("dq_ref_v", false)).findings());
+
+        metamodelService.saveDraft("dq_ref_v", List.of(new AttributeSpec(
+                "target", "Цель", "ref", true, false, false, false, false,
+                "[\"dq_other\"]", null, null, null, null)));
+        assertEquals(2, metamodelService.publish("dq_ref_v"));
+        createRequestService.handle(new CreateRequest(
+                "erp", "dq-ref-v2", "dq_ref_v", Map.of("target", "DO-000001")));
+
+        assertEquals(0, dataQualityService.run(
+                new RunRequest("dq_ref_v", false)).findings());
+    }
+
+    @Test
+    void metamodelPublishCreatesDqRuleReviewTasks() {
+        metamodelService.createEntity("dq_diff", "DQ diff", "flat", "DD");
+        metamodelService.addAttribute("dq_diff", new AttributeSpec(
+                "inn", "ИНН", "string", true, false, false, false, false,
+                null, null, null, null, "{\"regex\":\"^\\\\d{10}$\"}"));
+        metamodelService.addAttribute("dq_diff", new AttributeSpec(
+                "name", "Имя", "string", true, false, false, false, false,
+                null, null, null, null, null));
+        metamodelService.publish("dq_diff");
+        dataQualityService.createRule(new RuleRequest("dq_diff_inn", "ИНН",
+                "dq_diff", "inn", "regex", "error",
+                Map.of("pattern", "^\\d{10}$"), null, null));
+        dataQualityService.createRule(new RuleRequest("dq_diff_name", "Имя",
+                "dq_diff", "name", "required", "warning", Map.of(), null, null));
+
+        metamodelService.createDraft("dq_diff");
+        metamodelService.saveDraft("dq_diff", List.of(new AttributeSpec(
+                "inn", "ИНН", "string", true, false, false, false, false,
+                null, null, null, null, "{\"regex\":\"^\\\\d{12}$\"}")));
+        var report = metamodelService.publishDetails("dq_diff");
+        assertEquals(2, report.publishedVersion());
+        assertEquals(2, report.dqTasksCreated());
+
+        var tasks = stewardTaskService.list("open", "dq_rule_review", 100);
+        assertEquals(2, tasks.size());
+        var innTask = tasks.stream().filter(t -> "dq_diff_inn".equals(t.ruleCode()))
+                .findFirst().orElseThrow();
+        assertEquals("dq_diff", innTask.entityCode());
+        assertEquals("inn", innTask.attributeCode());
+        assertEquals("format_changed", innTask.details().get("change").get("change").asText());
+        assertTrue(innTask.details().get("change").get("fields").toString().contains("validation"));
+        var nameTask = tasks.stream().filter(t -> "dq_diff_name".equals(t.ruleCode()))
+                .findFirst().orElseThrow();
+        assertEquals("removed", nameTask.details().get("change").get("change").asText());
+
+        var resolved = stewardTaskService.resolve(innTask.id(), "steward", "правило обновлено");
+        assertEquals("resolved", resolved.status());
+        assertThrows(ApiException.Conflict.class, () ->
+                stewardTaskService.resolve(innTask.id(), "steward", "повтор"));
     }
 
     @Test

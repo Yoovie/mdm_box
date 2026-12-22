@@ -236,9 +236,23 @@ export interface DqRunSummary {
   errors: number
   error_message: string | null
 }
-export interface DqRun {
-  run: DqRunSummary
-  findings: DqFinding[]
+export interface DqFindingPage {
+  items: DqFinding[]
+  next_cursor: number | null
+}
+export interface StewardTask {
+  id: string
+  task_type: string
+  entity_code: string
+  attribute_code: string | null
+  rule_code: string | null
+  details: Record<string, unknown>
+  status: string
+  author: string | null
+  resolution: string | null
+  reason: string | null
+  created_at: string
+  resolved_at: string | null
 }
 export interface OutboxEvent {
   message_id: string
@@ -324,7 +338,7 @@ export const api = {
     request<{ updated: string }>(`/api/metamodel/entities/${encodeURIComponent(code)}/draft/attributes/${encodeURIComponent(attrCode)}`, json('PUT', body)),
   deleteAttribute: (code: string, attrCode: string) =>
     request<{ deleted: string }>(`/api/metamodel/entities/${encodeURIComponent(code)}/draft/attributes/${encodeURIComponent(attrCode)}`, { method: 'DELETE' }),
-  publish: (code: string) => request<{ published_version: number }>(`/api/metamodel/entities/${code}/publish`, json('POST', {})),
+  publish: (code: string) => request<{ published_version: number; dq_tasks_created: number }>(`/api/metamodel/entities/${code}/publish`, json('POST', {})),
   records: (entity: string, params: RecordListParams) => {
     const query = new URLSearchParams({ limit: String(params.limit) })
     if (params.cursor) query.set('cursor', params.cursor)
@@ -389,10 +403,20 @@ export const api = {
   archiveDqRule: (code: string) =>
     request<void>(`/api/checks/rules/${encodeURIComponent(code)}`, { method: 'DELETE' }),
   runChecks: (body: { entity_code?: string; include_archived?: boolean }) =>
-    request<DqRun>('/api/checks/runs', json('POST', body)),
+    request<DqRunSummary>('/api/checks/runs', json('POST', body)),
   checkRuns: (entity?: string, limit = 20) => request<DqRunSummary[]>(
     `/api/checks/runs?entity_code=${encodeURIComponent(entity || '')}&limit=${limit}`),
-  checkRun: (id: string) => request<DqRun>(`/api/checks/runs/${encodeURIComponent(id)}`),
+  checkRun: (id: string) => request<DqRunSummary>(`/api/checks/runs/${encodeURIComponent(id)}`),
+  checkRunFindings: (id: string, limit = 100, cursor?: number | null) =>
+    request<DqFindingPage>(`/api/checks/runs/${encodeURIComponent(id)}/findings?limit=${limit}`
+      + (cursor !== undefined && cursor !== null ? `&cursor=${cursor}` : '')),
+  stewardTasks: (status = 'open', taskType = '') =>
+    request<StewardTask[]>(`/api/steward/tasks?status=${encodeURIComponent(status)}`
+      + (taskType ? `&task_type=${encodeURIComponent(taskType)}` : '')),
+  resolveStewardTask: (id: string, body: { author: string; reason: string }) =>
+    request<StewardTask>(`/api/steward/tasks/${encodeURIComponent(id)}/resolve`, json('POST', body)),
+  rejectStewardTask: (id: string, body: { author: string; reason: string }) =>
+    request<StewardTask>(`/api/steward/tasks/${encodeURIComponent(id)}/reject`, json('POST', body)),
   outbox: (entity: string, limit: number) => request<OutboxEvent[]>(
     `/api/outbox?limit=${limit}${entity ? `&entity=${encodeURIComponent(entity)}` : ''}`),
 }

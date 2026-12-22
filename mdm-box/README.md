@@ -86,7 +86,9 @@ curl -X DELETE localhost:8080/api/metamodel/entities/legal_entity/draft/attribut
 view `v_legal_entity`. Имена объектов ограничены 63 байтами PostgreSQL: длинные имена
 получают детерминированный SHA-256-суффикс. Все объекты регистрируются в
 `generated_object`; при новой публикации устаревшие match/unique-индексы удаляются,
-а партиции и последовательности сохраняются.
+а партиции и последовательности сохраняются. Публикация также сравнивает предыдущую
+published- и новую draft-версии и для затронутых активных DQ-правил создаёт задачи
+стюарду; ответ содержит `{"published_version": <n>, "dq_tasks_created": <k>}`.
 
 Эталонный контент-пак из `MDM. Контент-пак/` загружается ZIP-архивом с `manifest.yaml`:
 
@@ -399,12 +401,38 @@ curl 'localhost:8080/api/checks/runs?entity_code=legal_entity&limit=20'
 curl localhost:8080/api/checks/runs/<uuid>
 ```
 
-Запуск создаёт запись в `dq_run` и findings в `dq_finding`; по умолчанию
-проверяются `active` и `merged_away` записи, `include_archived=true` добавляет
-архивные. `entity_code` можно не передавать — тогда проверяются все сущности,
-у которых есть активные правила. Значения атрибутов в findings не попадают,
-только golden key, атрибут и сообщение. Лимиты: `mdm.dq.max-records`
-(20000 записей) и `mdm.dq.max-findings` (10000 нарушений); при превышении — 422.
+Правило создаётся по одному запросу; дублирующийся код возвращает 409. Запуск
+создаёт запись в `dq_run` в отдельной транзакции и выполняет проверку во второй:
+при ошибке вычисления/findings откатываются, а запуск сохраняется со статусом
+`failed` и `error_message`. По умолчанию проверяются `active` и `merged_away` записи,
+`include_archived=true` добавляет архивные. `entity_code` можно не передавать — тогда
+проверяются все сущности, у которых есть активные правила. Значения атрибутов в
+findings не попадают, только golden key, атрибут и сообщение. Лимиты:
+`mdm.dq.max-records` (20000 записей) и `mdm.dq.max-findings` (10000 нарушений);
+при превышении — 422 и сохранённый failed-запуск.
+
+`POST /api/checks/runs` и `GET /api/checks/runs/{id}` возвращают только
+`RunSummary` (`id`, `status`, `records_checked`, `rules_checked`, `findings`,
+`errors`, `error_message`, ...). `errors` — число findings с `severity = error`.
+Findings грузятся отдельным запросом с keyset-пагинацией (`limit` 1–500,
+по умолчанию 100):
+
+```bash
+curl 'localhost:8080/api/checks/runs/<uuid>/findings?limit=100&cursor=123'
+# -> {"items": [...], "next_cursor": 123}
+```
+
+Запуск синхронный и читает данные в `READ_COMMITTED` (не строгий снимок на момент
+старта). Параметры правил, регулярные выражения и `ref_exists` подготавливаются
+в рамках запуска; `ref_exists` проверяет `ref_targets` из версии метамодели
+конкретной записи, архивная цель допустима.
+
+При публикации новой версии метамодели сравниваются старая published- и новая
+draft-версии: для активных DQ-правил на удалённые/изменённые атрибуты создаются
+задачи data steward (`steward_task`, тип `dq_rule_review`) с деталями изменения.
+Публикация не блокируется и возвращает `dq_tasks_created`; задачи решаются через
+`GET /api/steward/tasks`, `POST /api/steward/tasks/<id>/resolve` и `/reject`
+(`author` и `reason` обязательны).
 
 ## Структура
 

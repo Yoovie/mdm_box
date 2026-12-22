@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -17,8 +18,12 @@ import java.util.regex.PatternSyntaxException;
 import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -64,7 +69,7 @@ public class DataQualityService {
                              OffsetDateTime finishedAt, int recordsChecked, int rulesChecked,
                              int findings, int errors, String errorMessage) {}
 
-    public record RunView(RunSummary run, List<FindingView> findings) {}
+    public record FindingPage(List<FindingView> items, Long next_cursor) {}
 
     private static final Set<String> RULE_TYPES = Set.of(
             "required", "regex", "length", "range", "unique", "ref_exists", "freshness");
@@ -77,17 +82,21 @@ public class DataQualityService {
     private final DataQualityRepository repository;
     private final MetamodelRepository metamodel;
     private final RecordRepository records;
+    private final TransactionTemplate transactions;
     private final int maxRecords;
     private final int maxFindings;
 
     public DataQualityService(ObjectMapper mapper, DataQualityRepository repository,
                               MetamodelRepository metamodel, RecordRepository records,
+                              PlatformTransactionManager transactionManager,
                               @Value("${mdm.dq.max-records:20000}") int maxRecords,
                               @Value("${mdm.dq.max-findings:10000}") int maxFindings) {
         this.mapper = mapper;
         this.repository = repository;
         this.metamodel = metamodel;
         this.records = records;
+        this.transactions = new TransactionTemplate(transactionManager);
+        this.transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         this.maxRecords = Math.max(1, maxRecords);
         this.maxFindings = Math.max(1, maxFindings);
     }
@@ -119,8 +128,13 @@ public class DataQualityService {
         String severity = severity(request.severity());
         String attributeCode = normalizeAttribute(entity, ruleType, request.attributeCode());
         String params = normalizeParams(ruleType, request.params());
-        long id = repository.insertRule(code, name(request.name()), entity.code(), attributeCode,
-                ruleType, severity, params, text(request.description()));
+        long id;
+        try {
+            id = repository.insertRule(code, name(request.name()), entity.code(), attributeCode,
+                    ruleType, severity, params, text(request.description()));
+        } catch (DataIntegrityViolationException e) {
+            throw ApiException.conflict("правило уже существует: " + code);
+        }
         return toView(repository.findRuleByCode(code).orElseThrow());
     }
 
@@ -154,36 +168,56 @@ public class DataQualityService {
     // Запуск
     // ------------------------------------------------------------------
 
-    @Transactional
-    public RunView run(RunRequest request) {
+    public RunSummary run(RunRequest request) {
         String entityCode = request == null ? null : text(request.entityCode());
         boolean includeArchived = request != null && Boolean.TRUE.equals(request.includeArchived());
-        List<RuleRow> rules;
+        Map<String, List<RuleRow>> rulesByEntity;
+        String runEntityCode;
         if (entityCode == null || entityCode.isBlank()) {
-            rules = repository.findRules(null, "active");
+            List<RuleRow> rules = repository.findRules(null, "active");
             if (rules.isEmpty()) {
                 throw ApiException.conflict("нет активных правил");
             }
-            Map<String, List<RuleRow>> byEntity = rules.stream()
+            rulesByEntity = rules.stream()
                     .collect(Collectors.groupingBy(RuleRow::entityCode, LinkedHashMap::new,
                             Collectors.toList()));
-            return executeRun(null, byEntity, includeArchived);
+            runEntityCode = null;
+        } else {
+            EntityRow entity = metamodel.findEntityByCode(entityCode)
+                    .orElseThrow(() -> ApiException.notFound("сущность " + entityCode));
+            List<RuleRow> rules = repository.findRules(entity.code(), "active");
+            if (rules.isEmpty()) {
+                throw ApiException.conflict("у сущности нет активных правил: " + entity.code());
+            }
+            rulesByEntity = Map.of(entity.code(), rules);
+            runEntityCode = entity.code();
         }
-        EntityRow entity = metamodel.findEntityByCode(entityCode)
-                .orElseThrow(() -> ApiException.notFound("сущность " + entityCode));
-        rules = repository.findRules(entity.code(), "active");
-        if (rules.isEmpty()) {
-            throw ApiException.conflict("у сущности нет активных правил: " + entity.code());
+        final String finalEntityCode = runEntityCode;
+        final Map<String, List<RuleRow>> finalRules = rulesByEntity;
+        UUID runId = transactions.execute(status -> repository.insertRun(finalEntityCode));
+        try {
+            return transactions.execute(status ->
+                    executeRun(runId, finalEntityCode, finalRules, includeArchived));
+        } catch (RuntimeException e) {
+            String message = e.getMessage() == null || e.getMessage().isBlank()
+                    ? e.getClass().getSimpleName() : e.getMessage();
+            if (message.length() > 4000) {
+                message = message.substring(0, 4000);
+            }
+            final String errorMessage = message;
+            transactions.executeWithoutResult(status -> repository.finishRun(
+                    runId, "failed", 0, 0, 0, 0, errorMessage));
+            throw e;
         }
-        return executeRun(entity.code(), Map.of(entity.code(), rules), includeArchived);
     }
 
-    private RunView executeRun(String entityCode, Map<String, List<RuleRow>> rulesByEntity,
-                               boolean includeArchived) {
-        UUID runId = repository.insertRun(entityCode);
+    private RunSummary executeRun(UUID runId, String entityCode,
+                                  Map<String, List<RuleRow>> rulesByEntity,
+                                  boolean includeArchived) {
         int recordsChecked = 0;
         int rulesChecked = 0;
         List<FindingInput> findings = new ArrayList<>();
+        RefCache refCache = new RefCache();
 
         for (var entry : rulesByEntity.entrySet()) {
             EntityRow entity = metamodel.findEntityByCode(entry.getKey())
@@ -191,7 +225,7 @@ public class DataQualityService {
             List<RuleRow> rules = entry.getValue();
             rulesChecked += rules.size();
             EntityData data = load(entity, includeArchived);
-            evaluate(entity, rules, data, findings);
+            evaluate(entity, rules, data, findings, refCache);
             recordsChecked += data.records().size();
         }
 
@@ -200,7 +234,7 @@ public class DataQualityService {
         repository.finishRun(runId, "completed", recordsChecked, rulesChecked,
                 findings.size(), errors, null);
         RunRow run = repository.findRun(runId).orElseThrow();
-        return new RunView(summary(run), findings.stream().map(this::toView).toList());
+        return summary(run);
     }
 
     private record EntityData(List<DqRecordRow> records,
@@ -226,12 +260,60 @@ public class DataQualityService {
         return new EntityData(rows, schemas);
     }
 
+    private record RuleRuntime(RuleRow rule, Pattern pattern, Integer minLength, Integer maxLength,
+                               BigDecimal minNumber, BigDecimal maxNumber, Integer maxDays) {}
+
+    private RuleRuntime runtime(RuleRow rule) {
+        Map<String, Object> params = params(rule);
+        Pattern pattern = null;
+        Integer minLength = null;
+        Integer maxLength = null;
+        Integer maxDays = null;
+        BigDecimal minNumber = null;
+        BigDecimal maxNumber = null;
+        switch (rule.ruleType()) {
+            case "regex" -> {
+                Object value = params.get("pattern");
+                if (value != null) {
+                    pattern = Pattern.compile(value.toString());
+                }
+            }
+            case "length" -> {
+                minLength = intParam(params, "min");
+                maxLength = intParam(params, "max");
+            }
+            case "range" -> {
+                minNumber = decimalParam(params, "min");
+                maxNumber = decimalParam(params, "max");
+            }
+            case "freshness" -> maxDays = intParam(params, "max_days");
+            default -> {
+            }
+        }
+        return new RuleRuntime(rule, pattern, minLength, maxLength, minNumber, maxNumber, maxDays);
+    }
+
+    private final class RefCache {
+        private final Map<String, Optional<EntityRow>> entities = new HashMap<>();
+        private final Map<String, Boolean> exists = new HashMap<>();
+
+        EntityRow entity(String code) {
+            return entities.computeIfAbsent(code, metamodel::findEntityByCode).orElse(null);
+        }
+
+        boolean exists(long entityId, String goldenKey) {
+            return exists.computeIfAbsent(entityId + "\u0000" + goldenKey,
+                    ignored -> records.findByGoldenKey(entityId, goldenKey).isPresent());
+        }
+    }
+
     private void evaluate(EntityRow entity, List<RuleRow> rules, EntityData data,
-                          List<FindingInput> findings) {
+                          List<FindingInput> findings, RefCache refCache) {
+        List<RuleRuntime> runtimes = rules.stream().map(this::runtime).toList();
         Map<String, Map<String, List<String>>> uniqueValues = new HashMap<>();
-        for (RuleRow rule : rules) {
-            if ("unique".equals(rule.ruleType())) {
-                uniqueValues.put(rule.code(), new LinkedHashMap<>());
+        for (RuleRuntime runtime : runtimes) {
+            if ("unique".equals(runtime.rule().ruleType())) {
+                uniqueValues.put(runtime.rule().code(), new LinkedHashMap<>());
             }
         }
         for (DqRecordRow record : data.records()) {
@@ -239,17 +321,18 @@ public class DataQualityService {
             try {
                 attributes = mapper.readTree(record.value());
             } catch (Exception e) {
-                addFinding(findings, ruleOf(rules, "required"), record,
+                addSystemFinding(findings, entity.code(), record,
                         "не удалось разобрать атрибуты записи");
                 continue;
             }
             List<AttributeRow> schema = data.schemas().getOrDefault(record.entityVersionId(), List.of());
             Map<String, AttributeRow> byCode = schema.stream()
                     .collect(Collectors.toMap(AttributeRow::code, a -> a, (a, b) -> a));
-            for (RuleRow rule : rules) {
+            for (RuleRuntime runtime : runtimes) {
+                RuleRow rule = runtime.rule();
                 String attribute = rule.attributeCode();
                 if ("freshness".equals(rule.ruleType())) {
-                    evaluateFreshness(rule, record, findings);
+                    evaluateFreshness(runtime, record, findings);
                     continue;
                 }
                 AttributeRow field = byCode.get(attribute);
@@ -274,11 +357,12 @@ public class DataQualityService {
                     values.add(node);
                 }
                 for (JsonNode value : values) {
-                    evaluateValue(rule, value, record, findings, uniqueValues);
+                    evaluateValue(runtime, field, value, record, findings, uniqueValues, refCache);
                 }
             }
         }
-        for (RuleRow rule : rules) {
+        for (RuleRuntime runtime : runtimes) {
+            RuleRow rule = runtime.rule();
             if (!"unique".equals(rule.ruleType())) {
                 continue;
             }
@@ -290,14 +374,11 @@ public class DataQualityService {
         }
     }
 
-    private RuleRow ruleOf(List<RuleRow> rules, String type) {
-        return rules.stream().filter(rule -> type.equals(rule.ruleType())).findFirst()
-                .orElse(rules.get(0));
-    }
-
-    private void evaluateValue(RuleRow rule, JsonNode value, DqRecordRow record,
-                               List<FindingInput> findings,
-                               Map<String, Map<String, List<String>>> uniqueValues) {
+    private void evaluateValue(RuleRuntime runtime, AttributeRow field, JsonNode value,
+                               DqRecordRow record, List<FindingInput> findings,
+                               Map<String, Map<String, List<String>>> uniqueValues,
+                               RefCache refCache) {
+        RuleRow rule = runtime.rule();
         switch (rule.ruleType()) {
             case "required" -> {
                 if (isBlank(value)) {
@@ -307,7 +388,8 @@ public class DataQualityService {
             case "regex" -> {
                 if (!value.isTextual()) {
                     addFinding(findings, rule, record, "значение не является строкой");
-                } else if (!pattern(rule).matcher(value.asText()).matches()) {
+                } else if (runtime.pattern() == null
+                        || !runtime.pattern().matcher(value.asText()).matches()) {
                     addFinding(findings, rule, record, "значение не соответствует шаблону");
                 }
             }
@@ -316,9 +398,8 @@ public class DataQualityService {
                     addFinding(findings, rule, record, "значение не является строкой");
                 } else {
                     int length = value.asText().length();
-                    Integer min = intParam(rule, "min");
-                    Integer max = intParam(rule, "max");
-                    if ((min != null && length < min) || (max != null && length > max)) {
+                    if ((runtime.minLength() != null && length < runtime.minLength())
+                            || (runtime.maxLength() != null && length > runtime.maxLength())) {
                         addFinding(findings, rule, record, "длина значения вне диапазона");
                     }
                 }
@@ -328,10 +409,10 @@ public class DataQualityService {
                     addFinding(findings, rule, record, "значение не является числом");
                 } else {
                     BigDecimal number = value.decimalValue();
-                    BigDecimal min = decimalParam(rule, "min");
-                    BigDecimal max = decimalParam(rule, "max");
-                    if ((min != null && number.compareTo(min) < 0)
-                            || (max != null && number.compareTo(max) > 0)) {
+                    if ((runtime.minNumber() != null
+                            && number.compareTo(runtime.minNumber()) < 0)
+                            || (runtime.maxNumber() != null
+                            && number.compareTo(runtime.maxNumber()) > 0)) {
                         addFinding(findings, rule, record, "значение вне диапазона");
                     }
                 }
@@ -352,7 +433,7 @@ public class DataQualityService {
                     addFinding(findings, rule, record, "значение не является строкой");
                     return;
                 }
-                String problem = refProblem(rule, value.asText());
+                String problem = refProblem(field.refTargets(), value.asText(), refCache);
                 if (problem != null) {
                     addFinding(findings, rule, record, problem);
                 }
@@ -362,41 +443,37 @@ public class DataQualityService {
         }
     }
 
-    private void evaluateFreshness(RuleRow rule, DqRecordRow record, List<FindingInput> findings) {
-        Integer maxDays = intParam(rule, "max_days");
+    private void evaluateFreshness(RuleRuntime runtime, DqRecordRow record,
+                                   List<FindingInput> findings) {
+        Integer maxDays = runtime.maxDays();
         if (maxDays == null || record.updatedAt() == null) {
             return;
         }
         long days = ChronoUnit.DAYS.between(record.updatedAt().toInstant(), Instant.now());
         if (days > maxDays) {
-            addFinding(findings, rule, record,
+            addFinding(findings, runtime.rule(), record,
                     "запись не обновлялась %d дн. (порог %d)".formatted(days, maxDays));
         }
     }
 
-    private String refProblem(RuleRow rule, String goldenKey) {
-        EntityRow owner = metamodel.findEntityByCode(rule.entityCode()).orElse(null);
-        if (owner == null) {
-            return "сущность правила не найдена";
-        }
-        List<AttributeRow> schema = metamodel.findPublished(owner.id())
-                .map(version -> metamodel.attributesOf(version.id())).orElse(List.of());
-        AttributeRow attribute = schema.stream()
-                .filter(item -> item.code().equals(rule.attributeCode())).findFirst().orElse(null);
-        if (attribute == null || attribute.refTargets() == null) {
+    private String refProblem(String refTargets, String goldenKey, RefCache refCache) {
+        if (refTargets == null || refTargets.isBlank()) {
             return "у атрибута не заданы ref_targets";
         }
         try {
-            JsonNode targets = mapper.readTree(attribute.refTargets());
+            JsonNode targets = mapper.readTree(refTargets);
+            if (targets == null || !targets.isArray()) {
+                return "битый ref_targets у атрибута";
+            }
             for (JsonNode target : targets) {
-                var entity = metamodel.findEntityByCode(target.asText());
-                if (entity.isEmpty()) {
+                EntityRow entity = refCache.entity(target.asText());
+                if (entity == null) {
                     continue;
                 }
-                String prefix = entity.get().keyPrefix() + "-";
+                String prefix = entity.keyPrefix() + "-";
                 if (goldenKey.startsWith(prefix)) {
-                    return records.findByGoldenKey(entity.get().id(), goldenKey).isEmpty()
-                            ? "цель ссылки не найдена: " + goldenKey : null;
+                    return refCache.exists(entity.id(), goldenKey)
+                            ? null : "цель ссылки не найдена: " + goldenKey;
                 }
             }
         } catch (Exception e) {
@@ -426,6 +503,16 @@ public class DataQualityService {
                 rule.attributeCode(), message));
     }
 
+    private void addSystemFinding(List<FindingInput> findings, String entityCode,
+                                  DqRecordRow record, String message) {
+        if (findings.size() >= maxFindings) {
+            throw ApiException.unprocessable("слишком много нарушений: больше " + maxFindings
+                    + "; сузьте набор правил или сущность");
+        }
+        findings.add(new FindingInput("SYSTEM", "Ошибка DQ-проверки", "error",
+                entityCode, record.goldenKey(), null, message));
+    }
+
     // ------------------------------------------------------------------
     // История
     // ------------------------------------------------------------------
@@ -434,11 +521,21 @@ public class DataQualityService {
         return repository.findRuns(entityCode, limit).stream().map(this::summary).toList();
     }
 
-    public RunView getRun(UUID id) {
+    public RunSummary getRun(UUID id) {
         RunRow run = repository.findRun(id)
                 .orElseThrow(() -> ApiException.notFound("запуск проверки " + id));
-        return new RunView(summary(run),
-                repository.findFindings(id).stream().map(this::toView).toList());
+        return summary(run);
+    }
+
+    public FindingPage findings(UUID runId, int limit, Long cursor) {
+        repository.findRun(runId)
+                .orElseThrow(() -> ApiException.notFound("запуск проверки " + runId));
+        int effectiveLimit = Math.max(1, Math.min(limit, 500));
+        List<FindingRow> rows = repository.findFindings(runId, cursor, effectiveLimit + 1);
+        boolean hasMore = rows.size() > effectiveLimit;
+        List<FindingRow> page = hasMore ? rows.subList(0, effectiveLimit) : rows;
+        Long nextCursor = hasMore ? page.get(page.size() - 1).id() : null;
+        return new FindingPage(page.stream().map(this::toView).toList(), nextCursor);
     }
 
     // ------------------------------------------------------------------
@@ -613,17 +710,13 @@ public class DataQualityService {
         return text.isEmpty() ? null : text;
     }
 
-    private Pattern pattern(RuleRow rule) {
-        return Pattern.compile(String.valueOf(params(rule).get("pattern")));
-    }
-
-    private Integer intParam(RuleRow rule, String key) {
-        Object value = params(rule).get(key);
+    private Integer intParam(Map<String, Object> params, String key) {
+        Object value = params.get(key);
         return value == null ? null : new BigDecimal(value.toString()).intValueExact();
     }
 
-    private BigDecimal decimalParam(RuleRow rule, String key) {
-        Object value = params(rule).get(key);
+    private BigDecimal decimalParam(Map<String, Object> params, String key) {
+        Object value = params.get(key);
         return value == null ? null : new BigDecimal(value.toString());
     }
 

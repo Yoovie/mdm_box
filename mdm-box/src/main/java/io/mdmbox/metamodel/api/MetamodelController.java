@@ -104,7 +104,9 @@ public class MetamodelController {
 
     @PostMapping("/{code}/publish")
     public Map<String, Object> publish(@PathVariable String code) {
-        return Map.of("published_version", service.publish(code));
+        var report = service.publishDetails(code);
+        return Map.of("published_version", report.publishedVersion(),
+                "dq_tasks_created", report.dqTasksCreated());
     }
 
     @GetMapping("/{code}/versions")

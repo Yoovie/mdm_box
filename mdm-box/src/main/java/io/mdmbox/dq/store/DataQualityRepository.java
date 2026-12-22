@@ -140,20 +140,28 @@ public class DataQualityRepository {
                 (rs, n) -> run(rs), id).stream().findFirst();
     }
 
-    public List<FindingRow> findFindings(UUID runId) {
-        return jdbc.query("""
+    public List<FindingRow> findFindings(UUID runId, Long cursor, int limit) {
+        StringBuilder sql = new StringBuilder("""
                 SELECT id, run_id, rule_code, rule_name, severity, entity_code, golden_key,
                        attribute_code, message, created_at
                 FROM dq_finding
                 WHERE run_id = ?
-                ORDER BY severity, entity_code, golden_key, id
-                """, (rs, n) -> new FindingRow(
+                """);
+        java.util.List<Object> args = new java.util.ArrayList<>();
+        args.add(runId);
+        if (cursor != null) {
+            sql.append(" AND id > ?");
+            args.add(cursor);
+        }
+        sql.append(" ORDER BY id ASC LIMIT ?");
+        args.add(Math.max(1, Math.min(limit, 501)));
+        return jdbc.query(sql.toString(), (rs, n) -> new FindingRow(
                 rs.getLong("id"), rs.getObject("run_id", UUID.class),
                 rs.getString("rule_code"), rs.getString("rule_name"),
                 rs.getString("severity"), rs.getString("entity_code"),
                 rs.getString("golden_key"), rs.getString("attribute_code"),
                 rs.getString("message"), rs.getObject("created_at", OffsetDateTime.class)),
-                runId);
+                args.toArray());
     }
 
     private RuleRow rule(java.sql.ResultSet rs) throws java.sql.SQLException {

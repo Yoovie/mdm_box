@@ -25,6 +25,7 @@ import io.mdmbox.metamodel.store.MetamodelRepository.AttributeRow;
 import io.mdmbox.metamodel.store.MetamodelRepository.EntityRow;
 import io.mdmbox.metamodel.store.MetamodelRepository.ComposedTypeRow;
 import io.mdmbox.metamodel.store.MetamodelRepository.VersionRow;
+import io.mdmbox.records.service.StewardTaskService;
 
 /**
  * Операции над метамоделью (ADR-016): создание сущностей, наполнение
@@ -43,11 +44,14 @@ public class MetamodelService {
     private final MetamodelRepository repo;
     private final GenerationService generation;
     private final ObjectMapper mapper;
+    private final StewardTaskService stewardTasks;
 
-    public MetamodelService(MetamodelRepository repo, GenerationService generation, ObjectMapper mapper) {
+    public MetamodelService(MetamodelRepository repo, GenerationService generation,
+                            ObjectMapper mapper, StewardTaskService stewardTasks) {
         this.repo = repo;
         this.generation = generation;
         this.mapper = mapper;
+        this.stewardTasks = stewardTasks;
     }
 
     @Transactional
@@ -194,12 +198,20 @@ public class MetamodelService {
         return draft.version();
     }
 
+    public record PublishReport(int publishedVersion, int dqTasksCreated) {}
+
     /**
      * Публикация: draft -> published, прежний published -> superseded,
-     * генерация физики. Всё в одной транзакции (ADR-003/016).
+     * генерация физики и постановка задач стюарду по затронутым DQ-правилам.
+     * Всё в одной транзакции (ADR-003/016/037).
      */
     @Transactional
     public int publish(String entityCode) {
+        return publishDetails(entityCode).publishedVersion();
+    }
+
+    @Transactional
+    public PublishReport publishDetails(String entityCode) {
         EntityRow entity = entityOrThrow(entityCode);
         VersionRow draft = repo.findDraft(entity.id())
                 .orElseThrow(() -> ApiException.conflict("нет черновика для публикации"));
@@ -209,11 +221,18 @@ public class MetamodelService {
         }
         validateRefTargetsForPublish(attributes);
 
-        repo.findPublished(entity.id()).ifPresent(p -> repo.markSuperseded(p.id()));
+        var previousPublished = repo.findPublished(entity.id());
+        List<AttributeRow> previousAttributes = previousPublished
+                .map(previous -> repo.attributesOf(previous.id())).orElse(List.of());
+
+        previousPublished.ifPresent(p -> repo.markSuperseded(p.id()));
         repo.markPublished(draft.id());
 
         generation.generate(entity.id(), draft.id(), entity.code(), attributes);
-        return draft.version();
+        int dqTasks = stewardTasks.createDqRuleReviewTasks(entity.code(),
+                previousPublished.map(VersionRow::version).orElse(null),
+                draft.version(), previousAttributes, attributes);
+        return new PublishReport(draft.version(), dqTasks);
     }
 
     @Transactional(readOnly = true)

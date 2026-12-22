@@ -17,6 +17,7 @@ function errorText(error: unknown) { return error instanceof Error ? error.messa
 export function StewardPage() {
   const queryClient = useQueryClient()
   const [statusFilter, setStatusFilter] = usePageState('steward.statusFilter', 'pending')
+  const [taskStatusFilter, setTaskStatusFilter] = usePageState('steward.taskStatusFilter', 'open')
   const [author, setAuthor] = usePageState('steward.author', 'steward')
   const [reason, setReason] = usePageState('steward.reason', '')
   const [newValues, setNewValues] = useState<Record<string, string>>({})
@@ -26,6 +27,10 @@ export function StewardPage() {
   const list = useQuery({
     queryKey: ['pending-requests', statusFilter],
     queryFn: () => api.pendingRequests(statusFilter),
+  })
+  const tasks = useQuery({
+    queryKey: ['steward-tasks', taskStatusFilter],
+    queryFn: () => api.stewardTasks(taskStatusFilter),
   })
 
   const resolve = useMutation({
@@ -54,8 +59,26 @@ export function StewardPage() {
     onError: err => { setError(errorText(err)); setNotice('') },
   })
 
+  const resolveTask = useMutation({
+    mutationFn: async (input: { id: string; action: 'resolve' | 'reject' }) => {
+      if (!author.trim() || !reason.trim()) throw new Error('Заполните автора и причину решения')
+      const body = { author: author.trim(), reason: reason.trim() }
+      return input.action === 'resolve'
+        ? api.resolveStewardTask(input.id, body)
+        : api.rejectStewardTask(input.id, body)
+    },
+    onSuccess: task => {
+      setNotice(task.status === 'resolved' ? `Задача ${task.rule_code || task.id} отмечена решённой` : `Задача ${task.rule_code || task.id} отклонена`)
+      setError(''); setReason('')
+      void queryClient.invalidateQueries({ queryKey: ['steward-tasks'] })
+      void queryClient.invalidateQueries({ queryKey: ['dq-rules'] })
+    },
+    onError: err => { setError(errorText(err)); setNotice('') },
+  })
+
   const rows = list.data ?? []
-  return <><PageHeader title="Стюард" description="Очередь PENDING-заявок create-request по match-ключам архивных записей" />
+  const taskRows = tasks.data ?? []
+  return <><PageHeader title="Стюард" description="Очередь PENDING-заявок create-request и задачи по DQ-правилам" />
     <div className="space-y-5 p-6">
       {error && <ErrorAlert>{error}</ErrorAlert>}
       {notice && <SuccessAlert>{notice}</SuccessAlert>}
@@ -64,19 +87,24 @@ export function StewardPage() {
           <div className="flex items-center justify-between gap-3">
             <div>
               <PanelTitle>Параметры решения</PanelTitle>
-              <PanelDescription>Автор и причина обязательны для реакции на заявку.</PanelDescription>
+              <PanelDescription>Автор и причина обязательны для заявки и задачи.</PanelDescription>
             </div>
-            <Button variant="outline" size="sm" onClick={() => void list.refetch()} disabled={list.isFetching}>
-              <RefreshCw className={`h-4 w-4 ${list.isFetching ? 'animate-spin' : ''}`} />Обновить
+            <Button variant="outline" size="sm" onClick={() => { void list.refetch(); void tasks.refetch() }} disabled={list.isFetching || tasks.isFetching}>
+              <RefreshCw className={`h-4 w-4 ${(list.isFetching || tasks.isFetching) ? 'animate-spin' : ''}`} />Обновить
             </Button>
           </div>
         </PanelHeader>
         <PanelContent>
-          <div className="grid gap-3 md:grid-cols-[240px_1fr_220px] md:items-end">
+          <div className="grid gap-3 md:grid-cols-[240px_1fr_220px_220px] md:items-end">
             <div><Label htmlFor="steward-author">Автор</Label><Input id="steward-author" value={author} onChange={e => setAuthor(e.target.value)} /></div>
             <div><Label htmlFor="steward-reason">Причина</Label><Input id="steward-reason" value={reason} onChange={e => setReason(e.target.value)} placeholder="Например: подтверждено по обращению" /></div>
             <div><Label htmlFor="steward-status">Статус заявок</Label><Select id="steward-status" value={statusFilter} onChange={e => setStatusFilter(e.target.value)}>
               <option value="pending">pending</option>
+              <option value="resolved">resolved</option>
+              <option value="rejected">rejected</option>
+            </Select></div>
+            <div><Label htmlFor="steward-task-status">Статус задач</Label><Select id="steward-task-status" value={taskStatusFilter} onChange={e => setTaskStatusFilter(e.target.value)}>
+              <option value="open">open</option>
               <option value="resolved">resolved</option>
               <option value="rejected">rejected</option>
             </Select></div>
@@ -109,6 +137,33 @@ export function StewardPage() {
                         <Button size="sm" variant="outline" onClick={() => resolve.mutate({ id: row.id, action: 'replace' })} disabled={resolve.isPending} title="Заменить значение у архивной записи и создать новую запись">Заменить</Button>
                       </div>
                       <Button size="sm" variant="ghost" className="w-full text-red-700" onClick={() => resolve.mutate({ id: row.id, action: 'reject' })} disabled={resolve.isPending}><X className="h-4 w-4" />Отклонить</Button>
+                    </div> : <span className="text-xs text-muted-foreground">Обработана</span>}</TableCell>
+                  </TableRow>)}</TableBody>
+                </Table></div>}
+        </PanelContent>
+      </Panel>
+
+      <Panel>
+        <PanelHeader><PanelTitle>Задачи DQ</PanelTitle><PanelDescription>Проверки правил после изменения метамодели · показано: {taskRows.length}</PanelDescription></PanelHeader>
+        <PanelContent className="p-0">
+          {tasks.isLoading ? <div className="p-4"><Loading label="Загрузка задач…" /></div>
+            : tasks.error ? <div className="p-4"><ErrorAlert>{errorText(tasks.error)}</ErrorAlert></div>
+              : !taskRows.length ? <div className="p-4"><Empty>Задач нет</Empty></div>
+                : <div className="overflow-x-auto"><Table>
+                  <TableHeader><TableRow>
+                    <TableHead>Создана</TableHead><TableHead>Сущность</TableHead><TableHead>Правило</TableHead>
+                    <TableHead>Атрибут</TableHead><TableHead>Изменение</TableHead><TableHead>Статус</TableHead><TableHead>Действия</TableHead>
+                  </TableRow></TableHeader>
+                  <TableBody>{taskRows.map(task => <TableRow key={task.id}>
+                    <TableCell className="whitespace-nowrap text-xs">{formatDate(task.created_at)}</TableCell>
+                    <TableCell className="mono text-xs">{task.entity_code}</TableCell>
+                    <TableCell className="mono text-xs">{task.rule_code || '—'}</TableCell>
+                    <TableCell className="mono text-xs">{task.attribute_code || '—'}</TableCell>
+                    <TableCell><pre className="max-h-40 max-w-80 overflow-auto rounded bg-slate-950 p-2 font-mono text-[10px] text-slate-100">{JSON.stringify(task.details, null, 2)}</pre></TableCell>
+                    <TableCell className="text-xs"><Badge variant={task.status === 'open' ? 'warning' : task.status === 'resolved' ? 'success' : 'destructive'}>{task.status}</Badge>{task.resolution && <div className="mt-1 text-muted-foreground">{task.resolution}</div>}{task.reason && <div className="mt-1 text-muted-foreground">{task.reason}</div>}</TableCell>
+                    <TableCell>{task.status === 'open' ? <div className="flex min-w-36 flex-col gap-1">
+                      <Button size="sm" onClick={() => resolveTask.mutate({ id: task.id, action: 'resolve' })} disabled={resolveTask.isPending}><Check className="h-4 w-4" />Решено</Button>
+                      <Button size="sm" variant="ghost" className="text-red-700" onClick={() => resolveTask.mutate({ id: task.id, action: 'reject' })} disabled={resolveTask.isPending}><X className="h-4 w-4" />Отклонить</Button>
                     </div> : <span className="text-xs text-muted-foreground">Обработана</span>}</TableCell>
                   </TableRow>)}</TableBody>
                 </Table></div>}

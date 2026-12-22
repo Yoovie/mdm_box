@@ -31,7 +31,7 @@ class FlywayMigrationTest {
                     .load();
             var result = flyway.migrate();
             assertTrue(result.success);
-            assertEquals(15, result.migrationsExecuted);
+            assertEquals(16, result.migrationsExecuted);
 
             Set<String> tables = new HashSet<>();
             try (Connection c = ds.getConnection();
@@ -45,7 +45,8 @@ class FlywayMigrationTest {
                     "entity", "entity_version", "attribute", "composed_type", "enum_type",
                     "data_type", "record", "record_version", "record_version_archive",
                     "create_request_log", "create_pending_request", "record_change_request_log",
-                    "outbox_event", "generated_object", "dq_rule", "dq_run", "dq_finding")),
+                    "outbox_event", "generated_object", "dq_rule", "dq_run", "dq_finding",
+                    "steward_task")),
                     "не хватает таблиц: " + tables);
 
             // record / record_version — партиционированные по LIST
@@ -123,6 +124,24 @@ class FlywayMigrationTest {
                     columns.add(rs.getString(1));
                 }
                 assertTrue(columns.containsAll(Set.of("record_version", "entity_version")));
+            }
+
+            // V16: задачи data steward для проверки DQ-правил.
+            try (Connection c = ds.getConnection();
+                 ResultSet rs = c.createStatement().executeQuery(
+                         """
+                         SELECT column_name
+                         FROM information_schema.columns
+                         WHERE table_schema = 'public' AND table_name = 'steward_task'
+                           AND column_name IN ('task_type', 'rule_code', 'details', 'status',
+                                               'author', 'reason')
+                         """)) {
+                Set<String> columns = new HashSet<>();
+                while (rs.next()) {
+                    columns.add(rs.getString(1));
+                }
+                assertTrue(columns.containsAll(Set.of(
+                        "task_type", "rule_code", "details", "status", "author", "reason")));
             }
         }
     }

@@ -23,10 +23,13 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import io.mdmbox.dq.store.DataQualityRepository;
 import io.mdmbox.metamodel.generation.GenerationService;
 import io.mdmbox.metamodel.service.ContentPackService;
 import io.mdmbox.metamodel.service.MetamodelService;
 import io.mdmbox.metamodel.store.MetamodelRepository;
+import io.mdmbox.records.service.StewardTaskService;
+import io.mdmbox.records.store.StewardTaskRepository;
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
 
 class ContentPackTest {
@@ -39,8 +42,10 @@ class ContentPackTest {
             JdbcTemplate jdbc = new JdbcTemplate(dataSource);
             ObjectMapper mapper = new ObjectMapper();
             MetamodelRepository repository = new MetamodelRepository(jdbc);
+            StewardTaskService stewardTasks = new StewardTaskService(mapper,
+                    new StewardTaskRepository(jdbc), new DataQualityRepository(jdbc));
             MetamodelService metamodel = new MetamodelService(
-                    repository, new GenerationService(jdbc), mapper);
+                    repository, new GenerationService(jdbc), mapper, stewardTasks);
             ContentPackService contentPacks = new ContentPackService(metamodel, repository, mapper);
             TransactionTemplate transactions = new TransactionTemplate(
                     new DataSourceTransactionManager(dataSource));

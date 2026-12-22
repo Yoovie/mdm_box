@@ -2,6 +2,7 @@ package io.mdmbox;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -38,10 +39,10 @@ import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.mdmbox.common.ApiException;
 import io.mdmbox.dq.api.DataQualityController;
 import io.mdmbox.dq.service.DataQualityService;
+import io.mdmbox.dq.service.DataQualityService.FindingPage;
 import io.mdmbox.dq.service.DataQualityService.FindingView;
 import io.mdmbox.dq.service.DataQualityService.RuleView;
 import io.mdmbox.dq.service.DataQualityService.RunSummary;
-import io.mdmbox.dq.service.DataQualityService.RunView;
 import io.mdmbox.metamodel.api.MetamodelController;
 import io.mdmbox.metamodel.service.MetamodelService;
 import io.mdmbox.metamodel.store.MetamodelRepository;
@@ -49,6 +50,7 @@ import io.mdmbox.metamodel.store.MetamodelRepository.EntityRow;
 import io.mdmbox.records.api.RecordController;
 import io.mdmbox.records.api.RecordExportController;
 import io.mdmbox.records.api.StewardController;
+import io.mdmbox.records.api.StewardTaskController;
 import io.mdmbox.records.service.AttributeMasker;
 import io.mdmbox.records.service.CreateRequestService;
 import io.mdmbox.records.service.CreateRequestService.CreateRequest;
@@ -57,6 +59,8 @@ import io.mdmbox.records.service.DeactivationService;
 import io.mdmbox.records.service.DeactivationService.DeactivateResponse;
 import io.mdmbox.records.service.RecordExportService;
 import io.mdmbox.records.service.StewardService;
+import io.mdmbox.records.service.StewardTaskService;
+import io.mdmbox.records.service.StewardTaskService.TaskView;
 import io.mdmbox.records.service.UpdateRecordService;
 import io.mdmbox.records.service.UpdateRecordService.UpdateResponse;
 import io.mdmbox.records.store.PendingRequestRepository.PendingRequestRow;
@@ -68,6 +72,7 @@ class ApiContractTest {
     private UpdateRecordService updateRecords;
     private DeactivationService deactivations;
     private StewardService steward;
+    private StewardTaskService stewardTaskService;
     private RecordExportService exports;
     private DataQualityService checks;
     private MetamodelRepository metamodelRepository;
@@ -75,6 +80,7 @@ class ApiContractTest {
     private MetamodelService metamodelService;
     private MockMvc recordsMvc;
     private MockMvc stewardMvc;
+    private MockMvc stewardTaskMvc;
     private MockMvc exportMvc;
     private MockMvc checksMvc;
     private MockMvc metamodelMvc;
@@ -85,6 +91,7 @@ class ApiContractTest {
         updateRecords = mock(UpdateRecordService.class);
         deactivations = mock(DeactivationService.class);
         steward = mock(StewardService.class);
+        stewardTaskService = mock(StewardTaskService.class);
         exports = mock(RecordExportService.class);
         checks = mock(DataQualityService.class);
         metamodelRepository = mock(MetamodelRepository.class);
@@ -99,6 +106,8 @@ class ApiContractTest {
                 metamodelRepository, new AttributeMasker(mapper), mapper)).setMessageConverters(converter).build();
         stewardMvc = MockMvcBuilders.standaloneSetup(
                 new StewardController(steward)).setMessageConverters(converter).build();
+        stewardTaskMvc = MockMvcBuilders.standaloneSetup(
+                new StewardTaskController(stewardTaskService)).setMessageConverters(converter).build();
         metamodelMvc = MockMvcBuilders.standaloneSetup(
                 new MetamodelController(metamodelService, mapper)).setMessageConverters(converter).build();
         exportMvc = MockMvcBuilders.standaloneSetup(
@@ -298,18 +307,29 @@ class ApiContractTest {
                 .andExpect(jsonPath("$.params.pattern").value("^\\d{10}$"));
 
         UUID runId = UUID.randomUUID();
-        when(checks.run(any())).thenReturn(new RunView(
-                new RunSummary(runId, "legal_entity", "completed", now, now, 2, 1, 1, 1, null),
+        RunSummary summary = new RunSummary(
+                runId, "legal_entity", "completed", now, now, 2, 1, 1, 1, null);
+        when(checks.run(any())).thenReturn(summary);
+        when(checks.getRun(runId)).thenReturn(summary);
+        when(checks.findings(eq(runId), eq(100), isNull())).thenReturn(new FindingPage(
                 List.of(new FindingView("le_inn", "ИНН", "error", "legal_entity", "LE-000001",
-                        "inn", "значение не соответствует шаблону"))));
+                        "inn", "значение не соответствует шаблону")), null));
         checksMvc.perform(post("/api/checks/runs")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"entity_code\":\"legal_entity\"}"))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.run.id").value(runId.toString()))
-                .andExpect(jsonPath("$.run.records_checked").value(2))
-                .andExpect(jsonPath("$.findings[0].golden_key").value("LE-000001"))
-                .andExpect(jsonPath("$.findings[0].rule_code").value("le_inn"));
+                .andExpect(jsonPath("$.id").value(runId.toString()))
+                .andExpect(jsonPath("$.records_checked").value(2))
+                .andExpect(jsonPath("$.findings").value(1));
+        checksMvc.perform(get("/api/checks/runs/" + runId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("completed"))
+                .andExpect(jsonPath("$.findings").value(1));
+        checksMvc.perform(get("/api/checks/runs/" + runId + "/findings"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[0].golden_key").value("LE-000001"))
+                .andExpect(jsonPath("$.items[0].rule_code").value("le_inn"))
+                .andExpect(jsonPath("$.next_cursor").doesNotExist());
     }
 
     @Test
@@ -322,6 +342,50 @@ class ApiContractTest {
 
         checksMvc.perform(delete("/api/checks/rules/le_inn"))
                 .andExpect(status().isNoContent());
+    }
+
+    @Test
+    void stewardTasksUseSnakeCaseAndDecisions() throws Exception {
+        OffsetDateTime now = OffsetDateTime.now();
+        UUID id = UUID.randomUUID();
+        ObjectMapper mapper = new ObjectMapper();
+        TaskView task = new TaskView(id, "dq_rule_review", "legal_entity", "inn",
+                "le_inn", mapper.readTree("{\"change\":\"format_changed\"}"), "open",
+                null, null, null, now, null);
+        when(stewardTaskService.list("open", "dq_rule_review", 100)).thenReturn(List.of(task));
+        stewardTaskMvc.perform(get("/api/steward/tasks")
+                        .param("status", "open")
+                        .param("task_type", "dq_rule_review"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].id").value(id.toString()))
+                .andExpect(jsonPath("$[0].task_type").value("dq_rule_review"))
+                .andExpect(jsonPath("$[0].attribute_code").value("inn"))
+                .andExpect(jsonPath("$[0].rule_code").value("le_inn"))
+                .andExpect(jsonPath("$[0].details.change").value("format_changed"))
+                .andExpect(jsonPath("$[0].taskType").doesNotExist());
+
+        TaskView resolved = new TaskView(id, "dq_rule_review", "legal_entity", "inn",
+                "le_inn", mapper.readTree("{\"change\":\"format_changed\"}"), "resolved",
+                "steward", "resolved", "правило обновлено", now, now);
+        when(stewardTaskService.resolve(id, "steward", "правило обновлено"))
+                .thenReturn(resolved);
+        stewardTaskMvc.perform(post("/api/steward/tasks/" + id + "/resolve")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"author\":\"steward\",\"reason\":\"правило обновлено\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("resolved"))
+                .andExpect(jsonPath("$.resolution").value("resolved"))
+                .andExpect(jsonPath("$.reason").value("правило обновлено"));
+    }
+
+    @Test
+    void publishReturnsCreatedDqTaskCount() throws Exception {
+        when(metamodelService.publishDetails("legal_entity")).thenReturn(
+                new MetamodelService.PublishReport(2, 1));
+        metamodelMvc.perform(post("/api/metamodel/entities/legal_entity/publish"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.published_version").value(2))
+                .andExpect(jsonPath("$.dq_tasks_created").value(1));
     }
 
     @Test
