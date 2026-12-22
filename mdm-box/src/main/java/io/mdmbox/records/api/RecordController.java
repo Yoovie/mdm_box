@@ -1,6 +1,5 @@
 package io.mdmbox.records.api;
 
-import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.LinkedHashMap;
@@ -55,7 +54,7 @@ public class RecordController {
                                  String valid_from, JsonNode attributes) {}
     public record RecordListResponse(List<RecordListItem> items, Long next_cursor) {}
     public record RecordVersionItem(int version, String valid_from, String valid_to,
-                                    String workflow_status, String state,
+                                    String workflow_status, String status,
                                     long entity_version_id, String author, String change_reason,
                                     JsonNode attributes) {}
 
@@ -169,9 +168,7 @@ public class RecordController {
         RecordRow record = findRecord(entity, goldenKey);
         return records.findVersionHistory(record.entityId(), record.id()).stream()
                 .map(version -> new RecordVersionItem(version.version(), version.validFrom(), version.validTo(),
-                        version.workflowStatus(),
-                        versionState(version.workflowStatus(), version.cancelledAt(), version.current(),
-                                version.validFrom()),
+                        version.workflowStatus(), version.status(),
                         version.entityVersionId(), version.author(), version.changeReason(),
                         readMaskedAttributes(version.value(), goldenKey, version.entityVersionId())))
                 .toList();
@@ -218,33 +215,11 @@ public class RecordController {
                 "record_status", record.status(),
                 "version", version.version(),
                 "workflow_status", version.workflowStatus(),
-                "state", versionState(version.workflowStatus(), version.cancelledAt(), version.current(),
-                        version.validFrom()),
+                "status", version.status(),
                 "entity_version_id", version.entityVersionId(),
                 "valid_from", version.validFrom(),
                 "valid_to", version.validTo(),
                 "attributes", readMaskedAttributes(version.value(), record.goldenKey(), version.entityVersionId()));
-    }
-
-    private String versionState(String workflowStatus, String cancelledAt, boolean current,
-                                String validFrom) {
-        if (cancelledAt != null) {
-            return "cancelled";
-        }
-        if (workflowStatus != null && !"approved".equals(workflowStatus)) {
-            return workflowStatus;
-        }
-        if (current) {
-            return "current";
-        }
-        try {
-            String normalized = validFrom.replace(' ', 'T')
-                    .replaceFirst("([+-]\\d{2})$", "$1:00");
-            return OffsetDateTime.parse(normalized).toInstant().isAfter(Instant.now())
-                    ? "planned" : "expired";
-        } catch (RuntimeException e) {
-            return "expired";
-        }
     }
 
     private JsonNode readMaskedAttributes(String value, String goldenKey, long entityVersionId) {

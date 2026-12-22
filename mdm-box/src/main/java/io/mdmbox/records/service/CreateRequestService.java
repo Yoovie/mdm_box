@@ -140,7 +140,7 @@ public class CreateRequestService {
         String valueJson = toJson(request.attributes());
         long versionId = records.insertVersion(entity.id(), recordId, published.id(),
                 1, valueJson, request.source_system(), "create-request", null,
-                request.source_system(), request.source_request_id());
+                request.source_system(), request.source_request_id(), "approved", "current");
         records.updateCurrentVersion(entity.id(), recordId, versionId);
         RecordRepository.VersionRow inserted = records.findVersionById(entity.id(), versionId)
                 .orElseThrow(() -> new IllegalStateException("не найдена созданная версия записи"));

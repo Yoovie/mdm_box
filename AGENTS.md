@@ -86,15 +86,20 @@ E2E создаёт собственную сущность `ui_vendor_*` и **з
    Наружу и в события не отдавать внутренние UUID/`id`.
 3. **Версии иммутабельны** (ADR-006, ADR-016, ADR-021). Не обновлять `record_version`
    и не переписывать историю. Изменение = новая версия с автором и причиной.
-4. **Три независимые оси (ADR-028)**: статус записи (`active`/`archived`/`merged_away`),
-   workflow версии (`draft`/`on_approval`/`approved`/`rejected`) и временное состояние
-   версии (`planned`/`current`/`expired`/`cancelled`) + valid-time (`valid_from`/`valid_to`).
-   История и будущие версии легальны, интервалы одной записи не пересекаются;
-   отменённая запланированная версия сохраняется с `cancelled_at`, а не удаляется.
+4. **Три независимые оси (ADR-028/ADR-031)**: статус записи (`record.status`:
+   `active`/`archived`/`merged_away`), workflow версии (`record_version.workflow_status`:
+   `draft`/`on_approval`/`approved`/`rejected`) и хранимый статус версии
+   (`record_version.status`: `new`/`planned`/`current`/`expired`/`cancelled`) +
+   valid-time (`valid_from`/`valid_to`). `new` — approval ещё не завершён успешно;
+   `planned` — утверждена и ждёт `valid_from`; `current` — действует сейчас;
+   `expired` — закрыта/замещена; `cancelled` — отменённая planned или отклонённая
+   (rejected) версия с заполненным `cancelled_at`. История и будущие версии легальны,
+   интервалы одной записи не пересекаются; отменённая версия сохраняется, а не удаляется.
 5. **Наружу публикуются только действующие утверждённые версии.** Значение по умолчанию:
-   `record.status = active` + `workflow_status = approved` + временное состояние `current`.
-   As-of чтение — исключение: работает в прошлое и будущее только по `approved`-версиям
-   без отмены. Черновики и версии на согласовании не видны.
+   `record.status = active` + `record_version.workflow_status = approved` +
+   `record_version.status = current`. As-of чтение — исключение: работает в прошлое
+   и будущее только по `approved`-версиям без отмены. Черновики и версии на согласовании
+   (`new`) не видны.
 6. **Outbox — конверт ADR-007 + полный снапшот**, не дельта. Обязательные поля
    конверта: `message_id`, `event_type`, `entity_type`, `entity_key`, `entity_version`,
    `occurred_at`, `source_system`, `correlation_id`, `schema_version`.

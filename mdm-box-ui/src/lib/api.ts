@@ -113,7 +113,7 @@ export interface RecordData {
   record_status: string
   version: number
   workflow_status: string
-  state: string
+  status: string
   entity_version_id: number
   valid_from: string
   valid_to: string
@@ -141,7 +141,7 @@ export interface RecordVersionData {
   valid_from: string
   valid_to: string
   workflow_status: string
-  state: string
+  status: string
   entity_version_id: number
   author: string | null
   change_reason: string | null

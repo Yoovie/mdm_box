@@ -258,13 +258,18 @@ curl -X DELETE localhost:8080/api/records/legal_entity/LE-000001/versions/2
 - `record_version.workflow_status`: `draft | on_approval | approved | rejected`
   (наружу отдаются только `approved`; существующие create/update/CSV-версии
   создаются сразу `approved`);
-- временное состояние версии вычисляется: `planned` (утверждена, `valid_from` в будущем),
-  `current` (действует сейчас, `is_current = true`), `expired` (закрыта/история),
-  `cancelled` (запланированная версия отменена, `cancelled_at` заполнен и строка не удаляется).
-  Отмена запланированной версии сохраняет аудит и возвращает `current`-версии
-  `valid_to = infinity`.
-- Наружу по умолчанию отдаются только `record.status = active` + `approved` + `current`;
-  as-of не показывает неутверждённые и отменённые версии.
+- `record_version.status`: `new | planned | current | expired | cancelled`:
+  - `new` — approval ещё не завершён успешно (`workflow_status = draft | on_approval`);
+  - `planned` — утверждена и ждёт `valid_from`;
+  - `current` — действует сейчас;
+  - `expired` — закрыта/замещена;
+  - `cancelled` — отменённая planned-версия (`approved`) или отклонённая (`rejected`)
+    с заполненным `cancelled_at`; строка не удаляется.
+- Отмена запланированной версии переводит её `status = cancelled`, сохраняет аудит
+  и возвращает `current`-версии `valid_to = infinity`.
+- Наружу по умолчанию отдаются только `record.status = active` +
+  `workflow_status = approved` + `status = current`; as-of не показывает
+  неутверждённые и отменённые версии.
 
 Деактивация переводит запись `active → archived`, не создавая новую версию и не
 меняя valid-time. Событие `Deactivated` с полным снапшотом текущей версии пишется

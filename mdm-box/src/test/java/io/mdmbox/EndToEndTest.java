@@ -1580,13 +1580,13 @@ class EndToEndTest {
         assertEquals(2, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM record_version WHERE record_id = ? AND entity_id = 1",
                 Integer.class, record.id()));
-        assertEquals("cancelled", recordController.versions("legal_entity", "LE-000001").get(0).state());
+        assertEquals("cancelled", recordController.versions("legal_entity", "LE-000001").get(0).status());
         assertTrue(jdbc.queryForObject(
                 "SELECT valid_to = 'infinity' FROM record_version WHERE id = ? AND entity_id = 1",
                 Boolean.class, record.currentVersionId()));
-        assertFalse(jdbc.queryForObject(
-                "SELECT is_current FROM record_version WHERE record_id = ? AND entity_id = 1 AND version = 2",
-                Boolean.class, record.id()));
+        assertEquals("cancelled", jdbc.queryForObject(
+                "SELECT status FROM record_version WHERE record_id = ? AND entity_id = 1 AND version = 2",
+                String.class, record.id()));
         assertNotNull(jdbc.queryForObject(
                 "SELECT cancelled_at FROM record_version WHERE record_id = ? AND entity_id = 1 AND version = 2",
                 OffsetDateTime.class, record.id()));
@@ -1615,7 +1615,7 @@ class EndToEndTest {
         jdbc.update(
                 """
                 UPDATE record_version
-                SET workflow_status = 'draft'
+                SET workflow_status = 'draft', status = 'new'
                 WHERE record_id = (SELECT id FROM record WHERE golden_key = 'LE-000001')
                   AND entity_id = 1 AND version = 2
                 """);
@@ -1641,10 +1641,21 @@ class EndToEndTest {
                 OffsetDateTime.now().plusHours(1).toString()).orElseThrow().version());
         var history = recordController.versions("legal_entity", "LE-000001");
         assertEquals("draft", history.get(0).workflow_status());
-        assertEquals("draft", history.get(0).state());
+        assertEquals("new", history.get(0).status());
         assertThrows(ApiException.Conflict.class, () ->
                 transactions.executeWithoutResult(status -> recordController.cancelScheduledVersion(
                         "legal_entity", "LE-000001", 2)));
+
+        jdbc.update(
+                """
+                UPDATE record_version
+                SET workflow_status = 'rejected', status = 'cancelled', cancelled_at = now()
+                WHERE record_id = (SELECT id FROM record WHERE golden_key = 'LE-000001')
+                  AND entity_id = 1 AND version = 2
+                """);
+        var rejected = recordController.versions("legal_entity", "LE-000001").get(0);
+        assertEquals("rejected", rejected.workflow_status());
+        assertEquals("cancelled", rejected.status());
     }
 
     @Test
@@ -1837,10 +1848,10 @@ class EndToEndTest {
 
         assertEquals(List.of(3, 2, 1), history.stream()
                 .map(RecordController.RecordVersionItem::version).toList());
-        assertEquals("planned", history.get(0).state());
+        assertEquals("planned", history.get(0).status());
         assertEquals("approved", history.get(0).workflow_status());
-        assertEquals("current", history.get(1).state());
-        assertEquals("expired", history.get(2).state());
+        assertEquals("current", history.get(1).status());
+        assertEquals("expired", history.get(2).status());
         assertEquals("Версия 3", history.get(0).attributes().get("name_full").asText());
         assertEquals("planner", history.get(0).author());
         assertEquals("будущая версия", history.get(0).change_reason());

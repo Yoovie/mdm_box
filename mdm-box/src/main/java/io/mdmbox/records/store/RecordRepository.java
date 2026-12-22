@@ -22,14 +22,14 @@ public class RecordRepository {
 
     public record VersionRow(long id, long recordId, long entityVersionId, int version,
                              String value, String validFrom, String validTo,
-                             String workflowStatus, String cancelledAt, boolean current) {}
+                             String workflowStatus, String cancelledAt, String status) {}
 
     public record RecordListRow(long id, String goldenKey, String status, int version,
                                 long entityVersionId, String validFrom, String value) {}
 
     public record VersionHistoryRow(int version, long entityVersionId, String validFrom, String validTo,
                                     String author, String changeReason, String value,
-                                    String workflowStatus, String cancelledAt, boolean current) {}
+                                    String workflowStatus, String cancelledAt, String status) {}
 
     public record ExportVersionRow(int version, long entityVersionId, String validFrom, String validTo,
                                    String author, String changeReason, String createdAt, String value) {}
@@ -53,7 +53,7 @@ public class RecordRepository {
             rs.getInt("version"), rs.getString("value"),
             rs.getString("valid_from"), rs.getString("valid_to"),
             rs.getString("workflow_status"), rs.getString("cancelled_at"),
-            rs.getBoolean("is_current"));
+            rs.getString("status"));
 
     private final JdbcTemplate jdbc;
 
@@ -76,17 +76,19 @@ public class RecordRepository {
 
     public long insertVersion(long entityId, long recordId, long entityVersionId,
                               int version, String valueJson, String author, String changeReason,
-                              String validFrom, String sourceSystem, String correlationId) {
+                              String validFrom, String sourceSystem, String correlationId,
+                              String workflowStatus, String status) {
         Long id = jdbc.queryForObject(
                 """
                 INSERT INTO record_version (entity_id, record_id, entity_version_id,
                                             version, value, author, change_reason, valid_from,
-                                            source_system, correlation_id)
-                VALUES (?, ?, ?, ?, ?::jsonb, ?, ?, COALESCE(?::timestamptz, now()), ?, ?)
+                                            source_system, correlation_id, workflow_status, status)
+                VALUES (?, ?, ?, ?, ?::jsonb, ?, ?, COALESCE(?::timestamptz, now()), ?, ?, ?, ?)
                 RETURNING id
                 """,
                 Long.class, entityId, recordId, entityVersionId, version, valueJson,
-                author, changeReason, validFrom, sourceSystem, correlationId);
+                author, changeReason, validFrom, sourceSystem, correlationId,
+                workflowStatus, status);
         return id;
     }
 
@@ -94,8 +96,8 @@ public class RecordRepository {
         jdbc.update(
                 """
                 UPDATE record_version
-                SET is_current = false
-                WHERE entity_id = ? AND record_id = ? AND is_current AND id <> ?
+                SET status = 'expired'
+                WHERE entity_id = ? AND record_id = ? AND status = 'current' AND id <> ?
                 """,
                 entityId, recordId, versionId);
         int updated = jdbc.update(
@@ -108,6 +110,7 @@ public class RecordRepository {
                       WHERE rv.id = ? AND rv.entity_id = ?
                         AND rv.workflow_status = 'approved'
                         AND rv.cancelled_at IS NULL
+                        AND rv.status IN ('current', 'planned')
                   )
                 """,
                 versionId, recordId, entityId, versionId, entityId);
@@ -118,7 +121,7 @@ public class RecordRepository {
         jdbc.update(
                 """
                 UPDATE record_version
-                SET is_current = true
+                SET status = 'current'
                 WHERE id = ? AND entity_id = ? AND workflow_status = 'approved' AND cancelled_at IS NULL
                 """,
                 versionId, entityId);
@@ -140,6 +143,12 @@ public class RecordRepository {
                 validTo, versionId, entityId);
     }
 
+    public void expireVersion(long entityId, long versionId) {
+        jdbc.update(
+                "UPDATE record_version SET status = 'expired' WHERE id = ? AND entity_id = ? AND status = 'current'",
+                versionId, entityId);
+    }
+
     public Optional<VersionRow> findVersion(long entityId, long recordId, int version) {
         List<VersionRow> rows = jdbc.query(
                 """
@@ -154,8 +163,8 @@ public class RecordRepository {
         return jdbc.update(
                 """
                 UPDATE record_version
-                SET cancelled_at = now(), is_current = false
-                WHERE id = ? AND entity_id = ? AND cancelled_at IS NULL AND is_current = false
+                SET status = 'cancelled', cancelled_at = now()
+                WHERE id = ? AND entity_id = ? AND status = 'planned' AND cancelled_at IS NULL
                 """,
                 versionId, entityId) > 0;
     }
@@ -183,7 +192,7 @@ public class RecordRepository {
                 SELECT EXISTS (
                     SELECT 1 FROM record_version
                     WHERE entity_id = ? AND record_id = ? AND version > ?
-                      AND cancelled_at IS NULL AND workflow_status <> 'rejected'
+                      AND status IN ('new', 'planned') AND cancelled_at IS NULL
                 )
                 """,
                 Boolean.class, entityId, recordId, currentVersion);
@@ -213,7 +222,7 @@ public class RecordRepository {
                 JOIN record_version rv
                   ON rv.record_id = r.id AND rv.entity_id = r.entity_id
                  AND rv.version > current.version
-                 AND rv.is_current = false
+                 AND rv.status = 'planned'
                  AND rv.workflow_status = 'approved'
                  AND rv.cancelled_at IS NULL
                 JOIN entity e ON e.id = r.entity_id
@@ -241,7 +250,7 @@ public class RecordRepository {
                 JOIN record_version current
                   ON current.id = r.current_version_id AND current.entity_id = r.entity_id
                 WHERE r.entity_id = ?
-                  AND current.is_current
+                  AND current.status = 'current'
                   AND current.workflow_status = 'approved'
                   AND current.cancelled_at IS NULL
                 """);
@@ -272,7 +281,7 @@ public class RecordRepository {
         return jdbc.query(
                 """
                 SELECT version, entity_version_id, valid_from, valid_to, author, change_reason, value,
-                       workflow_status, cancelled_at, is_current
+                       workflow_status, cancelled_at, status
                 FROM record_version
                 WHERE entity_id = ? AND record_id = ?
                 ORDER BY version DESC
@@ -282,7 +291,7 @@ public class RecordRepository {
                         rs.getString("valid_from"), rs.getString("valid_to"),
                         rs.getString("author"), rs.getString("change_reason"), rs.getString("value"),
                         rs.getString("workflow_status"), rs.getString("cancelled_at"),
-                        rs.getBoolean("is_current")),
+                        rs.getString("status")),
                 entityId, recordId);
     }
 
@@ -314,7 +323,7 @@ public class RecordRepository {
                 JOIN record_version current
                   ON current.id = r.current_version_id AND current.entity_id = r.entity_id
                 WHERE r.entity_id = ?
-                  AND current.is_current
+                  AND current.status = 'current'
                   AND current.workflow_status = 'approved'
                   AND current.cancelled_at IS NULL
                 """);
@@ -358,7 +367,7 @@ public class RecordRepository {
         String code = jsonAttribute(attributeCode);
         return jdbc.query(
                 """
-                SELECT r.golden_key, rv.version, rv.is_current
+                SELECT r.golden_key, rv.version, rv.status
                 FROM record r
                 JOIN record_version current
                   ON current.id = r.current_version_id AND current.entity_id = r.entity_id
@@ -368,12 +377,13 @@ public class RecordRepository {
                   AND r.status = 'active'
                   AND rv.workflow_status = 'approved'
                   AND rv.cancelled_at IS NULL
+                  AND rv.status IN ('current', 'planned')
                   AND (rv.id = current.id OR rv.version > current.version)
                   AND rv.value->>'%s' = ?
-                ORDER BY rv.is_current DESC, rv.version DESC
+                ORDER BY (rv.status = 'current') DESC, rv.version DESC
                 """.formatted(code),
                 (rs, n) -> new KeyHolder(rs.getString("golden_key"), rs.getInt("version"),
-                        rs.getBoolean("is_current")),
+                        "current".equals(rs.getString("status"))),
                 entityId, value);
     }
 
@@ -416,6 +426,7 @@ public class RecordRepository {
                 WHERE record_id = ? AND entity_id = ?
                   AND workflow_status = 'approved'
                   AND cancelled_at IS NULL
+                  AND status IN ('planned', 'current', 'expired')
                   AND valid_from <= ?::timestamptz AND valid_to > ?::timestamptz
                 ORDER BY version DESC
                 LIMIT 1

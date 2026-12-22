@@ -128,9 +128,15 @@ public class UpdateRecordService {
         }
 
         records.closeVersion(entity.id(), current.id(), validFrom);
+        if (!future) {
+            // Новая current-версия вставляется до переключения указателя, поэтому
+            // старая должна выйти из partial unique-индекса заранее.
+            records.expireVersion(entity.id(), current.id());
+        }
         long versionId = records.insertVersion(entity.id(), record.id(), published.id(),
                 nextVersion, toJson(attributes), request.author(), request.change_reason(),
-                validFrom, request.source_system(), correlationId);
+                validFrom, request.source_system(), correlationId, "approved",
+                future ? "planned" : "current");
         if (!future) {
             records.updateCurrentVersion(entity.id(), record.id(), versionId);
             RecordRepository.VersionRow inserted = records.findVersionById(entity.id(), versionId)
@@ -157,13 +163,17 @@ public class UpdateRecordService {
         RecordRepository.VersionRow scheduled = records.findVersion(entity.id(), record.id(), version)
                 .orElseThrow(() -> ApiException.notFound(
                         "версия %d записи %s".formatted(version, goldenKey)));
-        if (scheduled.cancelledAt() != null) {
+        if ("cancelled".equals(scheduled.status())) {
             throw ApiException.conflict("версия %d уже отменена".formatted(version));
         }
         if (!"approved".equals(scheduled.workflowStatus())) {
             throw ApiException.conflict(
                     "можно отменить только утверждённую запланированную версию; статус: "
                             + scheduled.workflowStatus());
+        }
+        if (!"planned".equals(scheduled.status())) {
+            throw ApiException.conflict(
+                    "можно отменить только запланированную версию; статус: " + scheduled.status());
         }
 
         if (!records.cancelVersion(entity.id(), scheduled.id())) {

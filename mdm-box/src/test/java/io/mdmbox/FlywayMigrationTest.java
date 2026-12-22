@@ -31,7 +31,7 @@ class FlywayMigrationTest {
                     .load();
             var result = flyway.migrate();
             assertTrue(result.success);
-            assertEquals(11, result.migrationsExecuted);
+            assertEquals(12, result.migrationsExecuted);
 
             Set<String> tables = new HashSet<>();
             try (Connection c = ds.getConnection();
@@ -65,13 +65,13 @@ class FlywayMigrationTest {
                          SELECT column_name
                          FROM information_schema.columns
                          WHERE table_schema = 'public' AND table_name = 'record_version'
-                           AND column_name IN ('workflow_status', 'cancelled_at', 'is_current')
+                           AND column_name IN ('status', 'workflow_status', 'cancelled_at')
                          """)) {
                 Set<String> columns = new HashSet<>();
                 while (rs.next()) {
                     columns.add(rs.getString(1));
                 }
-                assertTrue(columns.containsAll(Set.of("workflow_status", "cancelled_at", "is_current")));
+                assertTrue(columns.containsAll(Set.of("status", "workflow_status", "cancelled_at")));
             }
         }
     }
