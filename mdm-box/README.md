@@ -229,7 +229,7 @@ curl -X POST localhost:8080/api/records/export/legal_entity \
 - `status`: `active`, `archived`, `merged_away`; пусто — все.
 - `golden_keys`: необязательный список (можно строкой через запятую); если
   заполнен, выгружаются только эти записи. Неизвестный ключ — 404, лимит 1000.
-- Колонки: `golden_key, record_status, version, entity_version, valid_from`
+- Колонки: `golden_key, record_status, record_version, entity_version, valid_from`
   (+ `valid_to, author, change_reason, created_at` для версий) и атрибуты
   записи; атрибуты с маскированием выгружаются как `***`.
 - Ответ — `text/csv` в UTF-8 с BOM, `Content-Disposition: attachment` и
@@ -246,7 +246,7 @@ curl -X PUT localhost:8080/api/records/legal_entity/LE-000001 \
   -d '{"expected_version": 1, "request_source_system": "erp", "request_id": "update-1",
        "author": "steward", "change_reason": "уточнение наименования",
        "attributes": {"inn": "7707083893", "name_full": "ООО Ромашка Новая"}}'
-# -> {"golden_key": "LE-000001", "version": 2, "entity_version": 1}
+# -> {"golden_key": "LE-000001", "record_version": 2, "entity_version": 1}
 ```
 
 `PUT` — полная замена снапшота: отсутствующие необязательные атрибуты удаляются, обязательные — дают 422.
@@ -259,7 +259,7 @@ curl -X PATCH localhost:8080/api/records/legal_entity/LE-000001 \\
   -d '{"expected_version": 1, "request_source_system": "erp", "request_id": "update-2",
        "author": "steward", "change_reason": "уточнение наименования",
        "attributes": {"name_full": "ООО Ромашка Новая"}}'
-# -> {"golden_key": "LE-000001", "version": 2, "entity_version": 1}
+# -> {"golden_key": "LE-000001", "record_version": 2, "entity_version": 1}
 ```
 
 Маскирование — только выходная проекция чтения. Masked-поле в `PATCH` можно не передавать — тогда оно сохраняет прежнее полное значение; если передать новое значение — оно заменит старое. В `PUT` отсутствие необязательного masked-поля означает его удаление. Значение `***` является маской чтения и отклоняется сервером при записи в masked-атрибут/поле (422); проверка атрибутных прав отложена вместе с аутентификацией (ADR-023).
@@ -320,7 +320,7 @@ curl -X POST localhost:8080/api/records/legal_entity/LE-000001/deactivate \
   -H 'Content-Type: application/json' \
   -d '{"request_source_system": "erp", "request_id": "deactivate-1",
        "author": "steward", "change_reason": "дубль контрагента"}'
-# -> {"golden_key": "LE-000001", "status": "archived", "version": 2}
+# -> {"golden_key": "LE-000001", "status": "archived", "record_version": 2}
 ```
 
 `author` и `change_reason` обязательны; `request_id` необязателен (по умолчанию UUID). Обновление и деактивация доступны только для
@@ -344,11 +344,13 @@ curl localhost:8080/api/records/legal_entity/LE-000001/versions
 на последней странице. Атрибутные фильтры передаются прямыми query-параметрами и работают
 только на равенство по `match_key`/`unique_per_entity`; для остальных возвращается 400
 `атрибут не индексирован: <code>`. `/versions` возвращает всю историю, включая будущие
-версии, по `version DESC`.
+версии, по `record_version DESC`.
 
 6. **События** Created/Updated/Deactivated лежат в `outbox_event` (конверт по ADR-007).
-Payload всегда содержит полный снапшот: `golden_key`, `version`, `entity_version`,
-`record_status`, `valid_from`, `valid_to`, `attributes`.
+Payload всегда содержит полный снапшот: `golden_key`, `record_version`, `entity_version`,
+`record_status`, `valid_from`, `valid_to`, `attributes`. Конверт также несёт
+`record_version` (версия записи, монотонна по golden key) и `entity_version` (версия
+метамодели-штампа); внутренние `id` наружу не отдаются.
 Поле `correlation_id` в конверте и `record_version` заполняется из `request_id` операции: для create-request — `request_id`, для update/deactivate — `request_id` (или UUID, если он не передан), для CSV — `file:row:hash`. Read-only лента доступна с фильтром и лимитом (1–500, по умолчанию 100):
 
 ```bash

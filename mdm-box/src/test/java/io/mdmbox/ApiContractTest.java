@@ -45,7 +45,6 @@ import io.mdmbox.dq.service.DataQualityService.RunView;
 import io.mdmbox.metamodel.api.MetamodelController;
 import io.mdmbox.metamodel.service.MetamodelService;
 import io.mdmbox.metamodel.store.MetamodelRepository;
-import io.mdmbox.metamodel.store.MetamodelRepository.AttributeRow;
 import io.mdmbox.metamodel.store.MetamodelRepository.EntityRow;
 import io.mdmbox.records.api.RecordController;
 import io.mdmbox.records.api.RecordExportController;
@@ -72,6 +71,7 @@ class ApiContractTest {
     private RecordExportService exports;
     private DataQualityService checks;
     private MetamodelRepository metamodelRepository;
+    private RecordRepository recordRepository;
     private MetamodelService metamodelService;
     private MockMvc recordsMvc;
     private MockMvc stewardMvc;
@@ -88,13 +88,14 @@ class ApiContractTest {
         exports = mock(RecordExportService.class);
         checks = mock(DataQualityService.class);
         metamodelRepository = mock(MetamodelRepository.class);
+        recordRepository = mock(RecordRepository.class);
         metamodelService = mock(MetamodelService.class);
         ObjectMapper mapper = new ObjectMapper()
                 .setPropertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE)
                 .registerModule(new JavaTimeModule());
         var converter = new MappingJackson2HttpMessageConverter(mapper);
         recordsMvc = MockMvcBuilders.standaloneSetup(new RecordController(
-                createRequests, updateRecords, deactivations, mock(RecordRepository.class),
+                createRequests, updateRecords, deactivations, recordRepository,
                 metamodelRepository, new AttributeMasker(mapper), mapper)).setMessageConverters(converter).build();
         stewardMvc = MockMvcBuilders.standaloneSetup(
                 new StewardController(steward)).setMessageConverters(converter).build();
@@ -139,6 +140,39 @@ class ApiContractTest {
         org.junit.jupiter.api.Assertions.assertEquals(
                 "erp", captor.getValue().request_source_system());
         org.junit.jupiter.api.Assertions.assertEquals("req-1", captor.getValue().request_id());
+    }
+
+    @Test
+    void recordReadExposesRecordAndEntityVersionWithoutInternalIds() throws Exception {
+        when(metamodelRepository.findEntityByCode("legal_entity")).thenReturn(Optional.of(
+                new EntityRow(1L, "legal_entity", "Юридическое лицо", "flat", "LE", "active")));
+        RecordRepository.RecordRow record = new RecordRepository.RecordRow(
+                10L, 1L, "LE-000001", "active", 100L);
+        RecordRepository.VersionRow version = new RecordRepository.VersionRow(
+                100L, 10L, 7L, 2, "{\"inn\":\"7707083893\"}",
+                "2026-01-01T00:00:00Z", "infinity", "approved", null, "current");
+        when(recordRepository.findByGoldenKey(1L, "LE-000001")).thenReturn(Optional.of(record));
+        when(recordRepository.findCurrentVersion(record)).thenReturn(Optional.of(version));
+        when(metamodelRepository.versionNumbers(List.of(7L))).thenReturn(Map.of(7L, 3));
+        when(metamodelRepository.attributesOf(7L)).thenReturn(List.of());
+
+        recordsMvc.perform(get("/api/records/legal_entity/LE-000001"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.record_version").value(2))
+                .andExpect(jsonPath("$.entity_version").value(3))
+                .andExpect(jsonPath("$.version").doesNotExist())
+                .andExpect(jsonPath("$.entity_version_id").doesNotExist());
+
+        when(recordRepository.findVersionHistory(1L, 10L)).thenReturn(List.of(
+                new RecordRepository.VersionHistoryRow(2, 7L, "2026-01-01T00:00:00Z",
+                        "infinity", "steward", "правка", "{\"inn\":\"7707083893\"}",
+                        "approved", null, "current")));
+        recordsMvc.perform(get("/api/records/legal_entity/LE-000001/versions"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].record_version").value(2))
+                .andExpect(jsonPath("$[0].entity_version").value(3))
+                .andExpect(jsonPath("$[0].version").doesNotExist())
+                .andExpect(jsonPath("$[0].entity_version_id").doesNotExist());
     }
 
     @Test
@@ -196,7 +230,8 @@ class ApiContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.golden_key").value("LE-000001"))
                 .andExpect(jsonPath("$.status").value("archived"))
-                .andExpect(jsonPath("$.version").value(2));
+                .andExpect(jsonPath("$.record_version").value(2))
+                .andExpect(jsonPath("$.version").doesNotExist());
 
         doThrow(ApiException.conflict("запись уже archived: LE-000001"))
                 .when(deactivations).handle(eq("legal_entity"), eq("LE-000001"), any());
@@ -215,7 +250,8 @@ class ApiContractTest {
                         .content("{\"expected_version\":1,\"author\":\"steward\",\"attributes\":{\"name_full\":\"Новое\"}}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.golden_key").value("LE-000001"))
-                .andExpect(jsonPath("$.version").value(2))
+                .andExpect(jsonPath("$.record_version").value(2))
+                .andExpect(jsonPath("$.version").doesNotExist())
                 .andExpect(jsonPath("$.entity_version").value(1));
     }
 
@@ -291,14 +327,24 @@ class ApiContractTest {
     @Test
     void metamodelResponsesUseSnakeCase() throws Exception {
         EntityRow entity = new EntityRow(1, "legal_entity", "Юридическое лицо", "flat", "LE", "active");
-        AttributeRow attribute = new AttributeRow(1, "inn", "ИНН", "string", true, true, true,
-                false, false, null, null, null, null, "{\"regex\":\"^\\\\d{10}$\"}", "none", null, false);
         when(metamodelService.describe("legal_entity")).thenReturn(Map.of(
-                "entity", entity,
-                "published", Map.of("version", 1, "attributes", List.of(attribute))));
+                "entity", io.mdmbox.metamodel.service.MetamodelService.EntityView.from(entity),
+                "published", Map.of("version", 1, "attributes", List.of(
+                        new io.mdmbox.metamodel.service.MetamodelService.AttributeView(
+                                "inn", "ИНН", "string", true, true, true, false, false,
+                                null, null, null, null, "{\"regex\":\"^\\\\d{10}$\"}",
+                                "none", null, false)))));
+        when(metamodelService.list()).thenReturn(List.of(
+                io.mdmbox.metamodel.service.MetamodelService.EntityView.from(entity)));
 
+        metamodelMvc.perform(get("/api/metamodel/entities"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].code").value("legal_entity"))
+                .andExpect(jsonPath("$[0].id").doesNotExist());
         metamodelMvc.perform(get("/api/metamodel/entities/legal_entity"))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.entity.id").doesNotExist())
+                .andExpect(jsonPath("$.published.attributes[0].id").doesNotExist())
                 .andExpect(jsonPath("$.entity.key_prefix").value("LE"))
                 .andExpect(jsonPath("$.entity.keyPrefix").doesNotExist())
                 .andExpect(jsonPath("$.published.attributes[0].data_type").value("string"))
@@ -324,7 +370,9 @@ class ApiContractTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"code\":\"legal_entity\",\"name\":\"Юридическое лицо\","
                                 + "\"kind\":\"flat\",\"key_prefix\":\"LE\"}"))
-                .andExpect(status().isCreated());
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.code").value("legal_entity"))
+                .andExpect(jsonPath("$.id").doesNotExist());
     }
 
     @Test

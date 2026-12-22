@@ -20,7 +20,7 @@ import io.mdmbox.common.ApiException;
 import io.mdmbox.metamodel.service.MetamodelService;
 import io.mdmbox.metamodel.service.MetamodelService.AttributeSpec;
 import io.mdmbox.metamodel.service.MetamodelService.EntityVersionHistory;
-import io.mdmbox.metamodel.store.MetamodelRepository.EntityRow;
+import io.mdmbox.metamodel.service.MetamodelService.EntityView;
 
 @RestController
 @RequestMapping("/api/metamodel/entities")
@@ -35,14 +35,14 @@ public class MetamodelController {
     }
 
     @GetMapping
-    public List<EntityRow> list() {
+    public List<EntityView> list() {
         return service.list();
     }
 
     @PostMapping
     public ResponseEntity<Map<String, Object>> createEntity(@RequestBody CreateEntityRequest req) {
-        long id = service.createEntity(req.code(), req.name(), req.kind(), req.key_prefix());
-        return ResponseEntity.status(HttpStatus.CREATED).body(Map.of("id", id, "code", req.code()));
+        service.createEntity(req.code(), req.name(), req.kind(), req.key_prefix());
+        return ResponseEntity.status(HttpStatus.CREATED).body(Map.of("code", req.code()));
     }
 
     @PostMapping("/{code}/draft")

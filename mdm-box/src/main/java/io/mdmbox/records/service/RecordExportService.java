@@ -220,9 +220,9 @@ public class RecordExportService {
         }
 
         List<String> header = new ArrayList<>(versions
-                ? List.of("golden_key", "record_status", "version", "entity_version",
+                ? List.of("golden_key", "record_status", "record_version", "entity_version",
                           "valid_from", "valid_to", "author", "change_reason", "created_at")
-                : List.of("golden_key", "record_status", "version", "entity_version", "valid_from"));
+                : List.of("golden_key", "record_status", "record_version", "entity_version", "valid_from"));
         header.addAll(attributeCodes);
 
         StringBuilder csv = new StringBuilder("\uFEFF");

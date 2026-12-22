@@ -415,10 +415,10 @@ function OutcomeView({ outcome }: { outcome: Outcome }) {
   if (outcome.kind === 'update') {
     const data = outcome.data
     return <div className="space-y-4">
-      <SuccessAlert>Сохранена версия {data.version}</SuccessAlert>
+      <SuccessAlert>Сохранена версия {data.record_version}</SuccessAlert>
       <dl className="divide-y rounded-md border bg-white text-sm">
         <div className="flex justify-between gap-3 px-3 py-2"><dt className="text-muted-foreground">Golden key</dt><dd className="mono font-semibold">{data.golden_key}</dd></div>
-        <div className="flex justify-between gap-3 px-3 py-2"><dt className="text-muted-foreground">Версия записи</dt><dd className="mono">{data.version}</dd></div>
+        <div className="flex justify-between gap-3 px-3 py-2"><dt className="text-muted-foreground">Версия записи</dt><dd className="mono">{data.record_version}</dd></div>
         <div className="flex justify-between gap-3 px-3 py-2"><dt className="text-muted-foreground">Версия метамодели</dt><dd className="mono">{data.entity_version}</dd></div>
       </dl>
     </div>
@@ -429,7 +429,7 @@ function OutcomeView({ outcome }: { outcome: Outcome }) {
     <dl className="divide-y rounded-md border bg-white text-sm">
       <div className="flex justify-between gap-3 px-3 py-2"><dt className="text-muted-foreground">Golden key</dt><dd className="mono font-semibold">{data.golden_key}</dd></div>
       <div className="flex justify-between gap-3 px-3 py-2"><dt className="text-muted-foreground">Статус</dt><dd><Badge variant={data.status === 'active' ? 'success' : 'destructive'}>{data.status}</Badge></dd></div>
-      <div className="flex justify-between gap-3 px-3 py-2"><dt className="text-muted-foreground">Версия записи</dt><dd className="mono">{data.version}</dd></div>
+      <div className="flex justify-between gap-3 px-3 py-2"><dt className="text-muted-foreground">Версия записи</dt><dd className="mono">{data.record_version}</dd></div>
     </dl>
   </div>
 }
@@ -482,7 +482,7 @@ export function RequestsPage() {
 
   useEffect(() => {
     if (operation !== 'update' || !target || !loaded) return
-    const signature = `${target.entity}/${target.key}/${loaded.version}`
+    const signature = `${target.entity}/${target.key}/${loaded.record_version}`
     if (initializedSnapshot === signature) return
     setInitializedSnapshot(signature)
     const safe = stripMaskedValues(loaded.attributes)
@@ -636,7 +636,7 @@ export function RequestsPage() {
     if (validFrom && dateValue(validFrom) < new Date() && !edit.reason.trim()) return showError(new Error('Для исправления задним числом укажите причину изменения'))
     setLastRequestCode(requestCode)
     update.mutate({
-      expected_version: loaded.version,
+      expected_version: loaded.record_version,
       request_source_system: UI_SOURCE_SYSTEM,
       request_id: requestCode.trim(),
       author: edit.author,
@@ -680,7 +680,7 @@ export function RequestsPage() {
   const footerHint = operation === 'create'
     ? 'Проверка атрибутов и запись в MDM выполняются в одной транзакции.'
     : operation === 'update'
-      ? `PATCH: передаются только изменённые атрибуты, expected_version = ${loaded?.version ?? '—'}.`
+      ? `PATCH: передаются только изменённые атрибуты, expected_version = ${loaded?.record_version ?? '—'}.`
       : 'Статус изменится на archived; версии и valid-time останутся неизменными.'
 
   return <div className="xl:flex xl:h-screen xl:min-h-[680px] xl:flex-col xl:overflow-hidden">
@@ -723,7 +723,7 @@ export function RequestsPage() {
                       {target && loaded && !recordQuery.error && <div className="flex flex-wrap items-center gap-2 rounded-md border bg-slate-50 px-3 py-2 text-xs">
                         <span className="mono font-semibold">{loaded.golden_key}</span>
                         <Badge variant={loaded.record_status === 'active' ? 'success' : 'destructive'}>{loaded.record_status}</Badge>
-                        <Badge variant="outline">текущая v{loaded.version}</Badge>
+                        <Badge variant="outline">текущая v{loaded.record_version}</Badge>
                         {loaded.record_status !== 'active' && <span className="text-red-700">Операция недоступна для неактивной записи</span>}
                       </div>}
                       <div className="grid gap-3 md:grid-cols-2">

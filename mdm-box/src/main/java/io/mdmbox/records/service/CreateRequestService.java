@@ -187,7 +187,7 @@ public class CreateRequestService {
         RecordRepository.VersionRow inserted = records.findVersionById(entity.id(), versionId)
                 .orElseThrow(() -> new IllegalStateException("не найдена созданная версия записи"));
 
-        outbox.append("Created", entity.code(), goldenKey, published.version(),
+        outbox.append("Created", entity.code(), goldenKey, 1, published.version(),
                 request.request_source_system(), request.request_id(),
                 outbox.snapshot(goldenKey, 1, published.version(), "active",
                         inserted.validFrom(), inserted.validTo(), request.attributes()));

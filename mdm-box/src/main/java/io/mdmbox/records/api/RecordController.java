@@ -50,12 +50,12 @@ public class RecordController {
     private static final Set<String> LIST_PARAMETERS = Set.of("limit", "cursor", "status");
     private static final Set<String> RECORD_STATUSES = Set.of("active", "archived", "merged_away");
 
-    public record RecordListItem(String golden_key, String status, int version,
+    public record RecordListItem(String golden_key, String status, int record_version,
                                  String valid_from, JsonNode attributes) {}
     public record RecordListResponse(List<RecordListItem> items, Long next_cursor) {}
-    public record RecordVersionItem(int version, String valid_from, String valid_to,
+    public record RecordVersionItem(int record_version, String valid_from, String valid_to,
                                     String workflow_status, String status,
-                                    long entity_version_id, String author, String change_reason,
+                                    int entity_version, String author, String change_reason,
                                     JsonNode attributes) {}
 
     private final CreateRequestService createRequests;
@@ -167,10 +167,14 @@ public class RecordController {
     @GetMapping("/{entity}/{goldenKey}/versions")
     public List<RecordVersionItem> versions(@PathVariable String entity, @PathVariable String goldenKey) {
         RecordRow record = findRecord(entity, goldenKey);
-        return records.findVersionHistory(record.entityId(), record.id()).stream()
-                .map(version -> new RecordVersionItem(version.version(), version.validFrom(), version.validTo(),
-                        version.workflowStatus(), version.status(),
-                        version.entityVersionId(), version.author(), version.changeReason(),
+        var history = records.findVersionHistory(record.entityId(), record.id());
+        Map<Long, Integer> entityVersions = metamodel.versionNumbers(
+                history.stream().map(item -> item.entityVersionId()).distinct().toList());
+        return history.stream()
+                .map(version -> new RecordVersionItem(version.version(), version.validFrom(),
+                        version.validTo(), version.workflowStatus(), version.status(),
+                        requiredEntityVersion(entityVersions, version.entityVersionId()),
+                        version.author(), version.changeReason(),
                         readMaskedAttributes(version.value(), goldenKey, version.entityVersionId())))
                 .toList();
     }
@@ -214,13 +218,26 @@ public class RecordController {
         return Map.of(
                 "golden_key", record.goldenKey(),
                 "record_status", record.status(),
-                "version", version.version(),
+                "record_version", version.version(),
                 "workflow_status", version.workflowStatus(),
                 "status", version.status(),
-                "entity_version_id", version.entityVersionId(),
+                "entity_version", entityVersionNumber(version.entityVersionId()),
                 "valid_from", version.validFrom(),
                 "valid_to", version.validTo(),
                 "attributes", readMaskedAttributes(version.value(), record.goldenKey(), version.entityVersionId()));
+    }
+
+    private int entityVersionNumber(long entityVersionId) {
+        return requiredEntityVersion(
+                metamodel.versionNumbers(List.of(entityVersionId)), entityVersionId);
+    }
+
+    private int requiredEntityVersion(Map<Long, Integer> versions, long entityVersionId) {
+        Integer version = versions.get(entityVersionId);
+        if (version == null) {
+            throw new IllegalStateException("не найдена версия метамодели " + entityVersionId);
+        }
+        return version;
     }
 
     private JsonNode readMaskedAttributes(String value, String goldenKey, long entityVersionId) {

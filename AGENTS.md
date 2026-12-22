@@ -83,7 +83,9 @@ E2E создаёт собственную сущность `ui_vendor_*` и **з
 2. **Golden-ключ** — единственная внешняя идентичность записи (ADR-004, ADR-019).
    Формат: префикс + дефис + десятичный номер последовательности; паддинг до 6 знаков —
    отображение, не контракт. Сортировка записей — по числовому `id`, не по строке ключа.
-   Наружу и в события не отдавать внутренние UUID/`id`.
+   Наружу и в события не отдавать внутренние UUID/`id` (`entity.id`, `attribute.id`,
+   `entity_version.id`); публичные поля — коды, golden key, `record_version` и
+   `entity_version` (ADR-035).
 3. **Версии иммутабельны** (ADR-006, ADR-016, ADR-021). Не обновлять `record_version`
    и не переписывать историю. Изменение = новая версия с автором и причиной.
 4. **Три независимые оси (ADR-028/ADR-031)**: статус записи (`record.status`:
@@ -101,11 +103,13 @@ E2E создаёт собственную сущность `ui_vendor_*` и **з
    и будущее только по `approved`-версиям без отмены. Черновики и версии на согласовании
    (`new`) не видны.
 6. **Outbox — конверт ADR-007 + полный снапшот**, не дельта. Обязательные поля
-   конверта: `message_id`, `event_type`, `entity_type`, `entity_key`, `entity_version`,
-   `occurred_at`, `source_system`, `correlation_id`, `schema_version`.
-   Payload: `golden_key`, `version`, `entity_version`, `record_status`,
-   `valid_from`, `valid_to`, `attributes`. Событие пишется в той же транзакции,
-   что и изменение данных.
+   конверта: `message_id`, `event_type`, `entity_type`, `entity_key`,
+   `record_version`, `entity_version`, `occurred_at`, `source_system`, `correlation_id`,
+   `schema_version`. Payload: `golden_key`, `record_version`, `entity_version`,
+   `record_status`, `valid_from`, `valid_to`, `attributes`. `record_version` — версия
+   записи (монотонна по golden key, не убывает на статусных событиях), `entity_version` —
+   версия метамодели-штампа (ADR-035). Событие пишется в той же транзакции, что и
+   изменение данных.
 7. **Метамодель — данные в реляционных таблицах платформы** (ADR-016), не в jsonb.
    Версия записи штампуется `entity_version_id` write-once. История не ревалидируется.
 8. **Партиционирование по `entity_id`** (ADR-017). Партиции, индексы, view и
@@ -146,8 +150,10 @@ E2E создаёт собственную сущность `ui_vendor_*` и **з
   (`request_source_system`, `request_id`, `entity_code`, `data_type`, `key_prefix`).
   В request-контрактах, журналах запросов, CSV и очереди PENDING используются
   `request_source_system`/`request_id` (ADR-033); `source_system` в конверте outbox
-  и `record_version` остаётся происхождением события/версии по ADR-007.
-  При изменении контракта обновлять клиент и тесты синхронно.
+  и `record_version.source_system` остаются происхождением события/версии по ADR-007.
+  В публичных контрактах записей — `record_version`/`entity_version`, внутренние
+  `id`/`entity_version_id` не отдаются (ADR-035). При изменении контракта обновлять
+  клиент и тесты синхронно.
 - CSV create-request: каждая строка выполняется в отдельной транзакции, ошибка
   строки не откатывает соседние строки и `PENDING`-заявки; отчёт содержит
   `total`, `succeeded`, `pending`, `rejected`, `failed` (ADR-034).
@@ -238,8 +244,9 @@ cd ../mdm-box-ui && npm run build && npm run lint
 - Полноценный workflow-UI/переходы `draft → on_approval → approved/rejected` и роли — итерация 2;
   модель версии и гейт `approved` уже есть (ADR-028), а create/update/CSV пока автоматически
   создают `approved`-версии.
-- Старые события в `outbox_event` могут не содержать полный снапшот; новые события
-  пишутся по ADR-007. Потребители должны учитывать оба формата при миграции.
+- Старые события в `outbox_event` могут не содержать полный снапшот и используют
+  `version` вместо `record_version` в payload; новые события пишутся по ADR-007/035.
+  Потребители должны учитывать оба формата при миграции.
 - Тесты на macOS могут требовать поднятия `kern.sysv.shmmax` (см. раздел «Команды»).
 
 ## Правила для агентов

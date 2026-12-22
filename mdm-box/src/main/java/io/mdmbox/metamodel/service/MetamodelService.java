@@ -222,19 +222,19 @@ public class MetamodelService {
         var published = repo.findPublished(entity.id());
         var draft = repo.findDraft(entity.id());
         Map<String, Object> description = new HashMap<>();
-        description.put("entity", entity);
+        description.put("entity", EntityView.from(entity));
         description.put("published", published.map(v -> Map.of(
                 "version", v.version(),
-                "attributes", repo.attributesOf(v.id()))).orElse(null));
+                "attributes", attributeViews(repo.attributesOf(v.id())))).orElse(null));
         description.put("draft", draft.map(v -> Map.of(
                 "version", v.version(),
-                "attributes", repo.attributesOf(v.id()))).orElse(null));
+                "attributes", attributeViews(repo.attributesOf(v.id())))).orElse(null));
         return description;
     }
 
     @Transactional(readOnly = true)
-    public List<EntityRow> list() {
-        return repo.listEntities();
+    public List<EntityView> list() {
+        return repo.listEntities().stream().map(EntityView::from).toList();
     }
 
     @Transactional(readOnly = true)
@@ -560,7 +560,7 @@ public class MetamodelService {
                             .min(OffsetDateTime::compareTo)
                             .orElse(null);
                     return new EntityVersionHistory(version.version(), version.status(),
-                            version.publishedAt(), validTo, repo.attributesOf(version.id()));
+                            version.publishedAt(), validTo, attributeViews(repo.attributesOf(version.id())));
                 })
                 .toList();
     }
@@ -748,8 +748,33 @@ public class MetamodelService {
                 .orElseThrow(() -> ApiException.notFound("сущность " + code));
     }
 
+    private List<AttributeView> attributeViews(List<AttributeRow> attributes) {
+        return attributes.stream().map(AttributeView::from).toList();
+    }
+
+    /** Публичное представление сущности без внутреннего id. */
+    public record EntityView(String code, String name, String kind, String keyPrefix, String status) {
+        public static EntityView from(EntityRow row) {
+            return new EntityView(row.code(), row.name(), row.kind(), row.keyPrefix(), row.status());
+        }
+    }
+
+    /** Публичное представление атрибута без внутреннего id. */
+    public record AttributeView(String code, String name, String dataType, boolean required,
+                                boolean matchKey, boolean uniquePerEntity, boolean personalData,
+                                boolean multiple, String refTargets, String enumOptions,
+                                String enumType, String composedType, String validation,
+                                String maskingPolicy, String maskingFields, boolean deprecated) {
+        public static AttributeView from(AttributeRow row) {
+            return new AttributeView(row.code(), row.name(), row.dataType(), row.required(),
+                    row.matchKey(), row.uniquePerEntity(), row.personalData(), row.multiple(),
+                    row.refTargets(), row.enumOptions(), row.enumType(), row.composedType(),
+                    row.validation(), row.maskingPolicy(), row.maskingFields(), row.deprecated());
+        }
+    }
+
     public record EntityVersionHistory(int version, String status, OffsetDateTime publishedAt,
-                                       OffsetDateTime validTo, List<AttributeRow> attributes) {}
+                                       OffsetDateTime validTo, List<AttributeView> attributes) {}
 
     /** Входная спецификация атрибута (jsonb-поля — сырым json-текстом). */
     public record AttributeSpec(String code, String name, String dataType,

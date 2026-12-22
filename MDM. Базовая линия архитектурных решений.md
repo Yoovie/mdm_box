@@ -45,7 +45,7 @@
 
 ## ADR-007. Контракт шины — конверт + полный снапшот
 
-**Решение.** События на шине несут конверт: message_id (дедупликация на приёмнике), event_type, entity_type + golden-ключ, entity_version (монотонный, обязателен — порядок не гарантируется шиной), occurred_at, source_system, correlation_id (защита от эха), schema_version. Payload — полный снапшот утверждённой версии записи, не дельта.
+**Решение.** События на шине несут конверт: message_id (дедупликация на приёмнике), event_type, entity_type + golden-ключ, entity_version (монотонный, обязателен — порядок не гарантируется шиной), occurred_at, source_system, correlation_id (защита от эха), schema_version. Payload — полный снапшот утверждённой версии записи, не дельта. Уточнение ADR-035: `entity_version` — штамп версии метамодели, для упорядочивания версий записи добавлен `record_version`.
 
 ## ADR-008. Merged — первоклассное событие + tombstone
 
@@ -212,6 +212,17 @@ UI использует `PATCH` и отправляет только diff отн
 ## ADR-034. CSV-импорт: независимость строк и учёт PENDING (принято)
 
 **Решение.** В CSV-импорте через create-request каждая строка выполняется в собственной транзакции. Ошибка строки (например, 409 по активному ключу) откатывает только её и возвращает строке `ERROR`; соседние строки и уже поставленные `PENDING`-заявки не откатываются, обработка файла продолжается. `CsvImportResponse` содержит отдельные счётчики `total`, `succeeded`, `pending`, `rejected`, `failed`; `PENDING` не входит в `succeeded`. Строка `PENDING` остаётся в отчёте с результатом `PENDING` и пояснением о передаче data steward; после решения стюарда повторная загрузка того же файла (тот же `request_id` строки) возвращает обновлённый итог без создания дубля.
+
+## ADR-035. Публичные идентификаторы и однозначные record_version/entity_version (принято)
+
+**Решение.** Внутренние идентификаторы БД (`entity.id`, `attribute.id`, `entity_version.id`, `record.id`, `record_version.id`) не отдаются в API, событиях и UI. Публичная идентичность: код сущности, код атрибута, `golden_key` и номера версий.
+
+- **`record_version`** — номер версии записи (1, 2, … для одного `golden_key`, столбец `record_version.version`). Используется в JSON записей, ответах update/deactivate, CSV-экспорте/отчётах и событиях. Для событий `Deactivated`/`Reactivated` без создания версии равен текущей версии записи (монотонно не убывает по `golden_key`).
+- **`entity_version`** — номер опубликованной версии метамодели сущности (1, 2, … для `entity_version`), штамп версии записи. Используется в API записей, CSV и событиях; `entity_version_id` — только внутренний PK.
+
+**API.** Ответы `/api/metamodel/entities`, `describe`, `versions` возвращают проекции без `id`; `POST /api/metamodel/entities` возвращает только `code`. Текущая версия и история записи отдают `record_version` и `entity_version` (число), без `version`/`entity_version_id`. Update/deactivate-ответы отдают `record_version` и `entity_version`. UI использует коды и номера версий, не хранит внутренние `id`.
+
+**Outbox.** Конверт и payload содержат оба поля: `record_version` (версия записи; для упорядочивания) и `entity_version` (версия метамодели-штампа). Payload: `golden_key`, `record_version`, `entity_version`, `record_status`, `valid_from`, `valid_to`, `attributes`. Миграция V15 добавляет `outbox_event.record_version` и заполняет его из `payload->>'version'` для старых строк; старые payload не переписываются и остаются legacy-формата (`version` вместо `record_version`), новые события пишутся по ADR-035.
 
 ## Скоуп MVP (итерация 1)
 

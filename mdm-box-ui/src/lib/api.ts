@@ -49,7 +49,6 @@ function json(method: string, body: unknown): RequestInit {
 }
 
 export interface Entity {
-  id: number
   code: string
   name: string
   kind: string
@@ -57,7 +56,6 @@ export interface Entity {
   status: string
 }
 export interface Attribute {
-  id: number
   code: string
   name: string
   data_type: string
@@ -111,10 +109,10 @@ export interface EntityDescription {
 export interface RecordData {
   golden_key: string
   record_status: string
-  version: number
+  record_version: number
   workflow_status: string
   status: string
-  entity_version_id: number
+  entity_version: number
   valid_from: string
   valid_to: string
   attributes: Record<string, unknown>
@@ -122,7 +120,7 @@ export interface RecordData {
 export interface RecordListItem {
   golden_key: string
   status: string
-  version: number
+  record_version: number
   valid_from: string
   attributes: Record<string, unknown>
 }
@@ -137,12 +135,12 @@ export interface RecordListParams {
   filters?: Record<string, string>
 }
 export interface RecordVersionData {
-  version: number
+  record_version: number
   valid_from: string
   valid_to: string
   workflow_status: string
   status: string
-  entity_version_id: number
+  entity_version: number
   author: string | null
   change_reason: string | null
   attributes: Record<string, unknown>
@@ -152,7 +150,7 @@ export interface CreateResult {
   golden_key: string | null
   errors: string[] | null
 }
-export interface UpdateResult { golden_key: string; version: number; entity_version: number }
+export interface UpdateResult { golden_key: string; record_version: number; entity_version: number }
 export interface PendingRequest {
   id: string
   request_source_system: string
@@ -175,13 +173,13 @@ export interface DeactivateInput {
   author: string
   change_reason: string
 }
-export interface DeactivateResult { golden_key: string; status: string; version: number }
+export interface DeactivateResult { golden_key: string; status: string; record_version: number }
 export interface CsvRow {
   row: number
   request_id: string
   result: 'OK_NEW' | 'OK_UPDATED' | 'OK_ARCHIVED' | 'OK_EXISTING' | 'PENDING' | 'REJECTED' | 'ERROR'
   golden_key: string | null
-  version?: number | null
+  record_version?: number | null
   errors: string[] | null
 }
 export interface CsvReport {
@@ -247,6 +245,7 @@ export interface OutboxEvent {
   event_type: string
   entity_type: string
   entity_key: string
+  record_version: number | null
   entity_version: number
   source_system: string | null
   schema_version: number
@@ -314,7 +313,7 @@ export const api = {
   entityVersions: (code: string) => request<EntityVersionHistory[]>(
     `/api/metamodel/entities/${encodeURIComponent(code)}/versions`),
   createEntity: (body: { code: string; name: string; kind: string; key_prefix: string }) =>
-    request<{ id: number; code: string }>('/api/metamodel/entities', json('POST', body)),
+    request<{ code: string }>('/api/metamodel/entities', json('POST', body)),
   createDraft: (code: string) => request<{ version: number }>(`/api/metamodel/entities/${code}/draft`, json('POST', {})),
   saveDraft: (code: string, attributes: AttributeInput[]) =>
     request<{ version: number }>(`/api/metamodel/entities/${encodeURIComponent(code)}/draft`, json('PUT', { attributes })),

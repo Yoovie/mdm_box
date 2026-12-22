@@ -44,7 +44,8 @@ public class RecordActivationService {
         for (ActivationRow version : dueVersions) {
             records.updateCurrentVersion(version.entityId(), version.recordId(), version.id());
             outbox.append("Updated", version.entityCode(), version.goldenKey(),
-                    version.entityVersion(), version.sourceSystem(), version.correlationId(),
+                    version.version(), version.entityVersion(), version.sourceSystem(),
+                    version.correlationId(),
                     outbox.snapshot(version.goldenKey(), version.version(), version.entityVersion(),
                             version.recordStatus(), version.validFrom(), version.validTo(),
                             attributesOf(version)));

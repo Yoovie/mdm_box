@@ -18,9 +18,10 @@ import io.mdmbox.common.ApiException;
 public class OutboxController {
 
     public record OutboxEventView(String message_id, String event_type, String entity_type,
-                                  String entity_key, int entity_version, String source_system,
-                                  String correlation_id, int schema_version, JsonNode payload,
-                                  OffsetDateTime occurred_at, OffsetDateTime published_at) {}
+                                  String entity_key, Integer record_version, int entity_version,
+                                  String source_system, String correlation_id, int schema_version,
+                                  JsonNode payload, OffsetDateTime occurred_at,
+                                  OffsetDateTime published_at) {}
 
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;
@@ -36,8 +37,8 @@ public class OutboxController {
         int effectiveLimit = Math.max(1, Math.min(limit, 500));
         boolean filterByEntity = entity != null && !entity.isBlank();
         String sql = """
-                SELECT message_id, event_type, entity_type, entity_key, entity_version,
-                       source_system, correlation_id, schema_version, payload,
+                SELECT message_id, event_type, entity_type, entity_key, record_version,
+                       entity_version, source_system, correlation_id, schema_version, payload,
                        occurred_at, published_at
                 FROM outbox_event
                 """ + (filterByEntity ? "WHERE entity_type = ? " : "")
@@ -49,7 +50,8 @@ public class OutboxController {
         args.add(effectiveLimit);
         return jdbc.query(sql, (rs, n) -> new OutboxEventView(
                 rs.getString("message_id"), rs.getString("event_type"), rs.getString("entity_type"),
-                rs.getString("entity_key"), rs.getInt("entity_version"), rs.getString("source_system"),
+                rs.getString("entity_key"), rs.getObject("record_version", Integer.class),
+                rs.getInt("entity_version"), rs.getString("source_system"),
                 rs.getString("correlation_id"), rs.getInt("schema_version"),
                 payload(rs.getString("payload")), rs.getObject("occurred_at", OffsetDateTime.class),
                 rs.getObject("published_at", OffsetDateTime.class)), args.toArray());

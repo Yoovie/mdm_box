@@ -31,7 +31,7 @@ class FlywayMigrationTest {
                     .load();
             var result = flyway.migrate();
             assertTrue(result.success);
-            assertEquals(14, result.migrationsExecuted);
+            assertEquals(15, result.migrationsExecuted);
 
             Set<String> tables = new HashSet<>();
             try (Connection c = ds.getConnection();
@@ -107,6 +107,22 @@ class FlywayMigrationTest {
                          """)) {
                 assertTrue(rs.next());
                 assertEquals(0, rs.getInt(1));
+            }
+
+            // V15: record_version и entity_version — раздельные поля конверта outbox.
+            try (Connection c = ds.getConnection();
+                 ResultSet rs = c.createStatement().executeQuery(
+                         """
+                         SELECT column_name
+                         FROM information_schema.columns
+                         WHERE table_schema = 'public' AND table_name = 'outbox_event'
+                           AND column_name IN ('record_version', 'entity_version')
+                         """)) {
+                Set<String> columns = new HashSet<>();
+                while (rs.next()) {
+                    columns.add(rs.getString(1));
+                }
+                assertTrue(columns.containsAll(Set.of("record_version", "entity_version")));
             }
         }
     }

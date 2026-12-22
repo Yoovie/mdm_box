@@ -31,7 +31,7 @@ public class UpdateRecordService {
                                 String request_id, String author, String change_reason,
                                 String valid_from, Map<String, Object> attributes) {}
 
-    public record UpdateResponse(String golden_key, int version, int entity_version) {}
+    public record UpdateResponse(String golden_key, int record_version, int entity_version) {}
 
     private final ObjectMapper mapper;
     private final MetamodelRepository metamodel;
@@ -141,7 +141,7 @@ public class UpdateRecordService {
             records.updateCurrentVersion(entity.id(), record.id(), versionId);
             RecordRepository.VersionRow inserted = records.findVersionById(entity.id(), versionId)
                     .orElseThrow(() -> new IllegalStateException("не найдена созданная версия записи"));
-            outbox.append("Updated", entity.code(), goldenKey, published.version(),
+            outbox.append("Updated", entity.code(), goldenKey, nextVersion, published.version(),
                     request.request_source_system(), correlationId,
                     outbox.snapshot(goldenKey, nextVersion, published.version(), record.status(),
                             inserted.validFrom(), inserted.validTo(), attributes));

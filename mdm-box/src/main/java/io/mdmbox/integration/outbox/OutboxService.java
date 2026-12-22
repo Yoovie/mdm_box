@@ -25,28 +25,28 @@ public class OutboxService {
         this.mapper = mapper;
     }
 
-    public record SnapshotPayload(String golden_key, int version, int entity_version,
+    public record SnapshotPayload(String golden_key, int record_version, int entity_version,
                                   String record_status, String valid_from, String valid_to,
                                   Map<String, Object> attributes) {}
 
-    public SnapshotPayload snapshot(String goldenKey, int version, int entityVersion,
+    public SnapshotPayload snapshot(String goldenKey, int recordVersion, int entityVersion,
                                     String recordStatus, String validFrom, String validTo,
                                     Map<String, Object> attributes) {
-        return new SnapshotPayload(goldenKey, version, entityVersion,
+        return new SnapshotPayload(goldenKey, recordVersion, entityVersion,
                 recordStatus, validFrom, validTo, attributes);
     }
 
     public void append(String eventType, String entityType, String entityKey,
-                       int entityVersion, String sourceSystem, String correlationId,
-                       SnapshotPayload payload) {
+                       int recordVersion, int entityVersion, String sourceSystem,
+                       String correlationId, SnapshotPayload payload) {
         try {
             jdbc.update("""
                     INSERT INTO outbox_event (event_type, entity_type, entity_key,
-                                              entity_version, source_system,
+                                              record_version, entity_version, source_system,
                                               correlation_id, payload)
-                    VALUES (?, ?, ?, ?, ?, ?, ?::jsonb)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?::jsonb)
                     """,
-                    eventType, entityType, entityKey, entityVersion,
+                    eventType, entityType, entityKey, recordVersion, entityVersion,
                     sourceSystem, correlationId, mapper.writeValueAsString(payload));
         } catch (Exception e) {
             throw new ApiException("не удалось сериализовать payload outbox: " + e.getMessage());

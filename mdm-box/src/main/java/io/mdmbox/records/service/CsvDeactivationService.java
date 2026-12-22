@@ -37,7 +37,7 @@ public class CsvDeactivationService {
                                           int failed, List<CsvDeactivationRowResult> rows) {}
 
     public record CsvDeactivationRowResult(int row, String request_id, String result,
-                                           String golden_key, Integer version, List<String> errors) {}
+                                           String golden_key, Integer record_version, List<String> errors) {}
 
     private static final String OPERATION = "DEACTIVATE";
     private static final String KEY_COLUMN = "golden_key";
@@ -144,9 +144,9 @@ public class CsvDeactivationService {
             var response = deactivations.apply(entity.code(), goldenKey,
                     new DeactivateRequest(requestSourceSystem, requestId, author, changeReason));
             requestLog.log(OPERATION, requestSourceSystem, requestId, entity.code(), goldenKey,
-                    "OK_ARCHIVED", response.version(), null);
+                    "OK_ARCHIVED", response.record_version(), null);
             return new CsvDeactivationRowResult(rowNumber, requestId, "OK_ARCHIVED",
-                    goldenKey, response.version(), null);
+                    goldenKey, response.record_version(), null);
         } catch (ApiException e) {
             return reject(entity, requestSourceSystem, requestId, rowNumber, goldenKey,
                     List.of(e.getMessage()));

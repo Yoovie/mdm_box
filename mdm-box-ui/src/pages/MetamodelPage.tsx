@@ -355,9 +355,8 @@ export function MetamodelPage() {
     }
     const validation = Object.keys(nextValidation).length ? nextValidation : null
     const current = ensureLocalDraft()
-    const existing = current.attributes.find(attribute => attribute.code === attributeForm.code)
     const attribute: Attribute = {
-      id: existing?.id ?? 0, code: attributeForm.code, name: attributeForm.name, data_type: attributeForm.dataType,
+      code: attributeForm.code, name: attributeForm.name, data_type: attributeForm.dataType,
       required: attributeForm.required, match_key: attributeForm.matchKey, unique_per_entity: attributeForm.unique,
       personal_data: Boolean(attributeForm.personalData), multiple: attributeForm.multiple,
       ref_targets: attributeForm.dataType === 'ref' ? JSON.stringify(attributeForm.refTargets) : null,

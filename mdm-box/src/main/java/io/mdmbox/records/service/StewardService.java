@@ -87,8 +87,8 @@ public class StewardService {
         VersionRow entityVersion = metamodel.findVersionById(current.entityVersionId())
                 .orElseThrow(() -> new IllegalStateException(
                         "не найдена версия метамодели " + current.entityVersionId()));
-        outbox.append("Reactivated", entity.code(), record.goldenKey(), entityVersion.version(),
-                "steward", id.toString(),
+        outbox.append("Reactivated", entity.code(), record.goldenKey(), current.version(),
+                entityVersion.version(), "steward", id.toString(),
                 outbox.snapshot(record.goldenKey(), current.version(), entityVersion.version(), "active",
                         current.validFrom(), current.validTo(), attributes));
 
@@ -158,8 +158,8 @@ public class StewardService {
         records.updateCurrentVersion(entity.id(), record.id(), versionId);
         RecordRepository.VersionRow inserted = records.findVersionById(entity.id(), versionId)
                 .orElseThrow(() -> new IllegalStateException("не найдена созданная версия записи"));
-        outbox.append("Updated", entity.code(), record.goldenKey(), published.version(),
-                "steward", id.toString(),
+        outbox.append("Updated", entity.code(), record.goldenKey(), nextVersion,
+                published.version(), "steward", id.toString(),
                 outbox.snapshot(record.goldenKey(), nextVersion, published.version(), "archived",
                         inserted.validFrom(), inserted.validTo(), updated));
 

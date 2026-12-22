@@ -814,6 +814,7 @@ class EndToEndTest {
         var envelope = jdbc.queryForMap("SELECT * FROM outbox_event");
         assertEquals("legal_entity", envelope.get("entity_type"));
         assertEquals("LE-000001", envelope.get("entity_key"));
+        assertEquals(1, envelope.get("record_version"));
         assertEquals(1, envelope.get("entity_version"));
         assertEquals(1, envelope.get("schema_version"));
         JsonNode createdPayload = assertOutboxSnapshot("Created", 1);
@@ -838,7 +839,7 @@ class EndToEndTest {
         var updated = transactions.execute(status -> updateRecordService.handle(
                 "legal_entity", "LE-000001", updateRequest));
         assertEquals("LE-000001", updated.golden_key());
-        assertEquals(2, updated.version());
+        assertEquals(2, updated.record_version());
         assertEquals(1, updated.entity_version());
 
         record = records.findByGoldenKey(1L, "LE-000001").orElseThrow();
@@ -868,13 +869,14 @@ class EndToEndTest {
                 "SELECT * FROM outbox_event WHERE event_type = 'Updated'");
         assertEquals("legal_entity", updateEnvelope.get("entity_type"));
         assertEquals("LE-000001", updateEnvelope.get("entity_key"));
+        assertEquals(2, updateEnvelope.get("record_version"));
         assertEquals(1, updateEnvelope.get("entity_version"));
         assertEquals("erp", updateEnvelope.get("source_system"));
         assertTrue(updateEnvelope.get("correlation_id").toString().matches("[0-9a-f-]{36}"));
         assertTrue(updateEnvelope.get("payload").toString().contains("ООО Ромашка Новая"));
         assertTrue(updateEnvelope.get("payload").toString().contains("7707083893"));
         assertEquals("2", jdbc.queryForObject(
-                "SELECT payload->>'version' FROM outbox_event WHERE event_type = 'Updated'",
+                "SELECT payload->>'record_version' FROM outbox_event WHERE event_type = 'Updated'",
                 String.class));
         assertEquals("1", jdbc.queryForObject(
                 "SELECT payload->>'entity_version' FROM outbox_event WHERE event_type = 'Updated'",
@@ -888,7 +890,7 @@ class EndToEndTest {
         var latestEvents = outboxController.list("legal_entity", 1);
         assertEquals(1, latestEvents.size());
         assertEquals("Updated", latestEvents.get(0).event_type());
-        assertEquals(2, latestEvents.get(0).payload().get("version").asInt());
+        assertEquals(2, latestEvents.get(0).payload().get("record_version").asInt());
         assertTrue(outboxController.list("other_entity", 10).isEmpty());
 
         // 10. Ретрай с прежним expected_version -> 409, новых версий и событий нет
@@ -909,7 +911,7 @@ class EndToEndTest {
                         "erp", null, "steward", "дубль контрагента")));
         assertEquals("LE-000001", deactivated.golden_key());
         assertEquals("archived", deactivated.status());
-        assertEquals(2, deactivated.version());
+        assertEquals(2, deactivated.record_version());
 
         record = records.findByGoldenKey(1L, "LE-000001").orElseThrow();
         assertEquals("archived", record.status());
@@ -921,6 +923,7 @@ class EndToEndTest {
                 "SELECT * FROM outbox_event WHERE event_type = 'Deactivated'");
         assertEquals("legal_entity", deactivateEnvelope.get("entity_type"));
         assertEquals("LE-000001", deactivateEnvelope.get("entity_key"));
+        assertEquals(2, deactivateEnvelope.get("record_version"));
         assertEquals("erp", deactivateEnvelope.get("source_system"));
         assertTrue(deactivateEnvelope.get("correlation_id").toString().matches("[0-9a-f-]{36}"));
         JsonNode deactivatedPayload = assertOutboxSnapshot("Deactivated", 2, "archived");
@@ -1105,11 +1108,11 @@ class EndToEndTest {
         var updated = transactions.execute(status -> updateRecordService.handle(
                 "legal_entity", "LE-000001", request));
 
-        assertEquals(2, updated.version());
+        assertEquals(2, updated.record_version());
         assertEquals(1, updated.entity_version());
         var after = records.findByGoldenKey(1L, "LE-000001").orElseThrow();
         assertEquals(before.currentVersionId(), after.currentVersionId());
-        assertEquals(1, recordController.getCurrent("legal_entity", "LE-000001").get("version"));
+        assertEquals(1, recordController.getCurrent("legal_entity", "LE-000001").get("record_version"));
 
         Boolean closedAtFutureBoundary = jdbc.queryForObject(
                 "SELECT valid_to = ?::timestamptz FROM record_version WHERE id = ? AND entity_id = 1",
@@ -1159,19 +1162,20 @@ class EndToEndTest {
                 activationTime, after.id());
 
         assertEquals(1, activationService.activateDueVersions());
-        assertEquals(2, recordController.getCurrent("legal_entity", "LE-000001").get("version"));
+        assertEquals(2, recordController.getCurrent("legal_entity", "LE-000001").get("record_version"));
         var activationEnvelope = jdbc.queryForMap(
                 "SELECT * FROM outbox_event WHERE event_type = 'Updated'");
         assertNotNull(activationEnvelope.get("message_id"));
         assertEquals("legal_entity", activationEnvelope.get("entity_type"));
         assertEquals("LE-000001", activationEnvelope.get("entity_key"));
+        assertEquals(2, activationEnvelope.get("record_version"));
         assertEquals(1, activationEnvelope.get("entity_version"));
         assertEquals(1, activationEnvelope.get("schema_version"));
         assertEquals("erp", activationEnvelope.get("source_system"));
         assertTrue(activationEnvelope.get("correlation_id").toString().matches("[0-9a-f-]{36}"));
         assertTrue(activationEnvelope.get("payload").toString().contains("ООО Ромашка Будущая"));
         assertEquals("2", jdbc.queryForObject(
-                "SELECT payload->>'version' FROM outbox_event WHERE event_type = 'Updated'",
+                "SELECT payload->>'record_version' FROM outbox_event WHERE event_type = 'Updated'",
                 String.class));
         assertEquals("1", jdbc.queryForObject(
                 "SELECT payload->>'entity_version' FROM outbox_event WHERE event_type = 'Updated'",
@@ -1405,7 +1409,7 @@ class EndToEndTest {
         assertEquals(1, report.rejected());
         assertEquals(0, report.failed());
         assertEquals("OK_UPDATED", report.rows().get(0).result());
-        assertEquals(2, report.rows().get(0).version());
+        assertEquals(2, report.rows().get(0).record_version());
         assertEquals("REJECTED", report.rows().get(2).result());
 
         var first = records.findByGoldenKey(1L, "LE-000001").orElseThrow();
@@ -1493,7 +1497,7 @@ class EndToEndTest {
         String[] currentLines = currentCsv.split("\n");
         assertEquals(3, currentLines.length);
         assertTrue(current.filename().matches("legal_entity_current_\\d{8}_\\d{6}\\.csv"));
-        assertEquals("golden_key,record_status,version,entity_version,valid_from,inn,name_full",
+        assertEquals("golden_key,record_status,record_version,entity_version,valid_from,inn,name_full",
                 currentLines[0]);
         assertTrue(currentLines[1].startsWith("LE-000001,active,2,"));
         assertTrue(currentLines[2].startsWith("LE-000002,active,1,"));
@@ -1505,7 +1509,7 @@ class EndToEndTest {
                 .replace("\uFEFF", "");
         String[] versionLines = versionsCsv.split("\n");
         assertEquals(4, versionLines.length);
-        assertEquals("golden_key,record_status,version,entity_version,valid_from,valid_to,"
+        assertEquals("golden_key,record_status,record_version,entity_version,valid_from,valid_to,"
                 + "author,change_reason,created_at,inn,name_full", versionLines[0]);
         assertTrue(versionLines[1].startsWith("LE-000001,active,1,"));
         assertTrue(versionLines[2].startsWith("LE-000001,active,2,"));
@@ -1692,8 +1696,8 @@ class EndToEndTest {
                 Map.of("inn", "7707083893", "name_full", "ООО Ромашка Срочная"));
         var updated = transactions.execute(status -> updateRecordService.handle(
                 "legal_entity", "LE-000001", urgent));
-        assertEquals(3, updated.version());
-        assertEquals(3, recordController.getCurrent("legal_entity", "LE-000001").get("version"));
+        assertEquals(3, updated.record_version());
+        assertEquals(3, recordController.getCurrent("legal_entity", "LE-000001").get("record_version"));
         assertEquals(1, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM outbox_event WHERE event_type = 'Updated'", Integer.class));
     }
@@ -1961,8 +1965,8 @@ class EndToEndTest {
         var updated = transactions.execute(status -> updateRecordService.handle(
                 "legal_entity", "LE-000001", correction));
 
-        assertEquals(2, updated.version());
-        assertEquals(2, recordController.getCurrent("legal_entity", "LE-000001").get("version"));
+        assertEquals(2, updated.record_version());
+        assertEquals(2, recordController.getCurrent("legal_entity", "LE-000001").get("record_version"));
         OffsetDateTime boundary = OffsetDateTime.parse(validFrom);
         var beforeCorrection = records.findVersionAsOf(
                 record, boundary.minusSeconds(1).toString()).orElseThrow();
@@ -2074,7 +2078,7 @@ class EndToEndTest {
         var history = recordController.versions("legal_entity", "LE-000001");
 
         assertEquals(List.of(3, 2, 1), history.stream()
-                .map(RecordController.RecordVersionItem::version).toList());
+                .map(RecordController.RecordVersionItem::record_version).toList());
         assertEquals("planned", history.get(0).status());
         assertEquals("approved", history.get(0).workflow_status());
         assertEquals("current", history.get(1).status());
@@ -2082,7 +2086,7 @@ class EndToEndTest {
         assertEquals("Версия 3", history.get(0).attributes().get("name_full").asText());
         assertEquals("planner", history.get(0).author());
         assertEquals("будущая версия", history.get(0).change_reason());
-        assertTrue(history.stream().allMatch(version -> version.entity_version_id() == 1));
+        assertTrue(history.stream().allMatch(version -> version.entity_version() == 1));
         assertThrows(ApiException.NotFound.class, () -> recordController.versions(
                 "legal_entity", "LE-999999"));
     }
@@ -2244,10 +2248,10 @@ class EndToEndTest {
         JsonNode payload = mapper.readTree(json);
         Set<String> fields = new HashSet<>();
         payload.fieldNames().forEachRemaining(fields::add);
-        assertEquals(Set.of("golden_key", "version", "entity_version", "record_status",
+        assertEquals(Set.of("golden_key", "record_version", "entity_version", "record_status",
                 "valid_from", "valid_to", "attributes"), fields);
         assertEquals("LE-000001", payload.get("golden_key").asText());
-        assertEquals(expectedVersion, payload.get("version").asInt());
+        assertEquals(expectedVersion, payload.get("record_version").asInt());
         assertEquals(1, payload.get("entity_version").asInt());
         assertEquals(expectedRecordStatus, payload.get("record_status").asText());
         assertTrue(payload.get("attributes").isObject());

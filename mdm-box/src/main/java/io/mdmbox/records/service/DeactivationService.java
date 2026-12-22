@@ -28,7 +28,7 @@ public class DeactivationService {
     public record DeactivateRequest(String request_source_system, String request_id,
                                     String author, String change_reason) {}
 
-    public record DeactivateResponse(String golden_key, String status, int version) {}
+    public record DeactivateResponse(String golden_key, String status, int record_version) {}
 
     private final ObjectMapper mapper;
     private final MetamodelRepository metamodel;
@@ -78,8 +78,8 @@ public class DeactivationService {
 
         records.updateStatus(entity.id(), record.id(), "archived");
         records.setCurrentRecordActive(entity.id(), record.id(), false);
-        outbox.append("Deactivated", entity.code(), goldenKey, entityVersion.version(),
-                request.request_source_system(), correlationId,
+        outbox.append("Deactivated", entity.code(), goldenKey, current.version(),
+                entityVersion.version(), request.request_source_system(), correlationId,
                 outbox.snapshot(goldenKey, current.version(), entityVersion.version(), "archived",
                         current.validFrom(), current.validTo(), attributes(current.value(), goldenKey)));
         return new DeactivateResponse(goldenKey, "archived", current.version());

@@ -45,7 +45,7 @@ public class CsvUpdateService {
                                     int failed, List<CsvUpdateRowResult> rows) {}
 
     public record CsvUpdateRowResult(int row, String request_id, String result,
-                                     String golden_key, Integer version, List<String> errors) {}
+                                     String golden_key, Integer record_version, List<String> errors) {}
 
     private static final String OPERATION = "UPDATE";
     private static final String KEY_COLUMN = "golden_key";
@@ -193,9 +193,9 @@ public class CsvUpdateService {
             var response = updateRecords.apply(entity.code(), goldenKey, new UpdateRequest(
                     current.version(), requestSourceSystem, requestId, author, changeReason, null, merged));
             requestLog.log(OPERATION, requestSourceSystem, requestId, entity.code(), goldenKey,
-                    "OK_UPDATED", response.version(), null);
+                    "OK_UPDATED", response.record_version(), null);
             return new CsvUpdateRowResult(rowNumber, requestId, "OK_UPDATED",
-                    goldenKey, response.version(), null);
+                    goldenKey, response.record_version(), null);
         } catch (ApiException e) {
             return reject(entity, requestSourceSystem, requestId, rowNumber, goldenKey,
                     List.of(e.getMessage()));
