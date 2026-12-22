@@ -114,7 +114,7 @@ export interface RecordData {
   status: string
   entity_version: number
   valid_from: string
-  valid_to: string
+  valid_to: string | null
   attributes: Record<string, unknown>
 }
 export interface RecordListItem {
@@ -137,7 +137,7 @@ export interface RecordListParams {
 export interface RecordVersionData {
   record_version: number
   valid_from: string
-  valid_to: string
+  valid_to: string | null
   workflow_status: string
   status: string
   entity_version: number

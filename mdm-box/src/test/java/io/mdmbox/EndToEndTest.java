@@ -494,6 +494,108 @@ class EndToEndTest {
     }
 
     @Test
+    void requiredAndDateTimestampValidationRejectsEmptyAndMalformedValues() {
+        metamodelService.createEntity("strict_values", "Строгая валидация", "flat", "SV");
+        metamodelService.addAttribute("strict_values", new AttributeSpec(
+                "code", "Код", "string", true, false, false, false, false,
+                null, null, null, null, null));
+        metamodelService.addAttribute("strict_values", new AttributeSpec(
+                "tags", "Теги", "string", true, false, false, false, true,
+                null, null, null, null, null));
+        metamodelService.addAttribute("strict_values", new AttributeSpec(
+                "birth_date", "Дата рождения", "date", false, false, false, false, false,
+                null, null, null, null, null));
+        metamodelService.addAttribute("strict_values", new AttributeSpec(
+                "seen_at", "Время последнего контакта", "timestamp", false, false, false, false, false,
+                null, null, null, null, null));
+        metamodelService.publish("strict_values");
+
+        var invalid = createRequestService.handle(new CreateRequest(
+                "erp", "strict-invalid", "strict_values",
+                Map.of("code", "   ", "tags", List.of(),
+                        "birth_date", "2026-02-30", "seen_at", "2026-12-10T25:00")));
+        assertEquals("REJECTED", invalid.result());
+        assertTrue(invalid.errors().contains("обязательный атрибут отсутствует: code"));
+        assertTrue(invalid.errors().contains("обязательный атрибут отсутствует: tags"));
+        assertTrue(invalid.errors().stream().anyMatch(error ->
+                error.contains("birth_date") && error.contains("неверный формат даты")));
+        assertTrue(invalid.errors().stream().anyMatch(error ->
+                error.contains("seen_at") && error.contains("неверный формат timestamp")));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM record WHERE entity_id = "
+                + "(SELECT id FROM entity WHERE code = 'strict_values')", Integer.class));
+
+        var localTimestamp = createRequestService.handle(new CreateRequest(
+                "erp", "strict-local", "strict_values",
+                Map.of("code", "A", "tags", List.of("x"), "birth_date", "2026-12-10",
+                        "seen_at", "2026-12-10T12:30")));
+        assertEquals("OK_NEW", localTimestamp.result());
+        var offsetTimestamp = createRequestService.handle(new CreateRequest(
+                "erp", "strict-offset", "strict_values",
+                Map.of("code", "B", "tags", List.of("y"),
+                        "seen_at", "2026-12-10T12:30:00+03:00")));
+        assertEquals("OK_NEW", offsetTimestamp.result());
+
+        var blankOptionalDate = createRequestService.handle(new CreateRequest(
+                "erp", "strict-blank-date", "strict_values",
+                Map.of("code", "C", "tags", List.of("z"), "birth_date", "")));
+        assertEquals("REJECTED", blankOptionalDate.result());
+        assertTrue(blankOptionalDate.errors().stream().anyMatch(error ->
+                error.contains("birth_date") && error.contains("неверный формат даты")));
+    }
+
+    @Test
+    void keyFlagsAreRejectedForMultipleAndComposedButWorkForScalars() {
+        metamodelService.createComposedType("key_addr", "Адрес ключа",
+                "[{\"code\":\"city\",\"name\":\"Город\",\"data_type\":\"string\"}]");
+        long entityId = metamodelService.createEntity("key_rules", "Правила ключей", "flat", "KR");
+
+        var multipleMatch = assertThrows(ApiException.class, () -> metamodelService.addAttribute(
+                "key_rules", new AttributeSpec("multi_match", "Множественный match", "string",
+                        false, true, false, false, true, null, null, null, null, null)));
+        assertTrue(multipleMatch.getMessage().contains("match_key не поддерживается"));
+        assertTrue(multipleMatch.getMessage().contains("multiple=true"));
+        var multipleUnique = assertThrows(ApiException.class, () -> metamodelService.addAttribute(
+                "key_rules", new AttributeSpec("multi_unique", "Множественный unique", "string",
+                        false, false, true, false, true, null, null, null, null, null)));
+        assertTrue(multipleUnique.getMessage().contains("unique_per_entity не поддерживается"));
+        assertTrue(multipleUnique.getMessage().contains("multiple=true"));
+        var composedMatch = assertThrows(ApiException.class, () -> metamodelService.addAttribute(
+                "key_rules", new AttributeSpec("composed_match", "Составной match", "composed",
+                        false, true, false, false, false, null, null, null, "key_addr", null)));
+        assertTrue(composedMatch.getMessage().contains("match_key не поддерживается"));
+        assertTrue(composedMatch.getMessage().contains("типа composed"));
+        var composedUnique = assertThrows(ApiException.class, () -> metamodelService.addAttribute(
+                "key_rules", new AttributeSpec("composed_unique", "Составной unique", "composed",
+                        false, false, true, false, false, null, null, null, "key_addr", null)));
+        assertTrue(composedUnique.getMessage().contains("unique_per_entity не поддерживается"));
+        assertTrue(composedUnique.getMessage().contains("типа composed"));
+
+        metamodelService.addAttribute("key_rules", new AttributeSpec(
+                "s_key", "Строковый ключ", "string", false, true, true, false, false,
+                null, null, null, null, null));
+        metamodelService.addAttribute("key_rules", new AttributeSpec(
+                "i_key", "Целочисленный ключ", "integer", false, true, false, false, false,
+                null, null, null, null, null));
+        metamodelService.addAttribute("key_rules", new AttributeSpec(
+                "d_key", "Дата-ключ", "date", false, false, true, false, false,
+                null, null, null, null, null));
+        metamodelService.addAttribute("key_rules", new AttributeSpec(
+                "e_key", "Enum-ключ", "enum", false, true, false, false, false,
+                null, "[\"red\",\"blue\"]", null, null, null));
+        metamodelService.addAttribute("key_rules", new AttributeSpec(
+                "r_key", "Ref-ключ", "ref", false, false, true, false, false,
+                "[\"legal_entity\"]", null, null, null, null));
+        metamodelService.publish("key_rules");
+
+        List<String> indexes = jdbc.queryForList(
+                "SELECT object_name FROM generated_object WHERE entity_id = ? AND object_type = 'index'",
+                String.class, entityId);
+        assertEquals(5, indexes.size());
+        assertTrue(indexes.stream().anyMatch(name -> name.startsWith("idx_")));
+        assertTrue(indexes.stream().anyMatch(name -> name.startsWith("uq_")));
+    }
+
+    @Test
     void archivedTypesCannotBeUsedAndRegistryTracksTypeCodes() {
         metamodelService.createEnumType("status_test", "Статус", List.of("active", "closed"));
         metamodelService.createComposedType("address_test", "Адрес",
@@ -827,7 +929,7 @@ class EndToEndTest {
         assertEquals(1, envelope.get("schema_version"));
         JsonNode createdPayload = assertOutboxSnapshot("Created", 1);
         assertEquals(version.validFrom(), createdPayload.get("valid_from").asText());
-        assertEquals(version.validTo(), createdPayload.get("valid_to").asText());
+        assertTrue(createdPayload.get("valid_to").isNull());
 
         // 7. Партиции и view сгенерированы
         List<String> partitions = jdbc.queryForList(
@@ -893,7 +995,7 @@ class EndToEndTest {
                 "SELECT COUNT(*) FROM outbox_event WHERE event_type = 'Updated'", Integer.class));
         JsonNode updatePayload = assertOutboxSnapshot("Updated", 2);
         assertEquals(version.validFrom(), updatePayload.get("valid_from").asText());
-        assertEquals(version.validTo(), updatePayload.get("valid_to").asText());
+        assertTrue(updatePayload.get("valid_to").isNull());
 
         var latestEvents = outboxController.list("legal_entity", 1);
         assertEquals(1, latestEvents.size());
@@ -1192,7 +1294,7 @@ class EndToEndTest {
         var activatedRecord = records.findByGoldenKey(1L, "LE-000001").orElseThrow();
         var activatedVersion = records.findCurrentVersion(activatedRecord).orElseThrow();
         assertEquals(activatedVersion.validFrom(), activationPayload.get("valid_from").asText());
-        assertEquals(activatedVersion.validTo(), activationPayload.get("valid_to").asText());
+        assertTrue(activationPayload.get("valid_to").isNull());
 
         assertEquals(0, activationService.activateDueVersions());
         assertEquals(1, jdbc.queryForObject(
@@ -1521,6 +1623,16 @@ class EndToEndTest {
                 + "author,change_reason,created_at,inn,name_full", versionLines[0]);
         assertTrue(versionLines[1].startsWith("LE-000001,active,1,"));
         assertTrue(versionLines[2].startsWith("LE-000001,active,2,"));
+        String[] firstVersion = versionLines[1].split(",", -1);
+        String[] secondVersion = versionLines[2].split(",", -1);
+        OffsetDateTime.parse(firstVersion[4]);
+        OffsetDateTime.parse(firstVersion[5]);
+        OffsetDateTime.parse(firstVersion[8]);
+        OffsetDateTime.parse(secondVersion[4]);
+        assertEquals("", secondVersion[5]);
+        assertFalse(versionsCsv.contains("infinity"));
+        String[] currentFirst = currentLines[1].split(",", -1);
+        OffsetDateTime.parse(currentFirst[4]);
 
         var selected = recordExportService.export("legal_entity",
                 new RecordExportService.ExportRequest("active", List.of("LE-000002"), "current"));
@@ -2395,8 +2507,8 @@ class EndToEndTest {
         assertEquals(1, payload.get("entity_version").asInt());
         assertEquals(expectedRecordStatus, payload.get("record_status").asText());
         assertTrue(payload.get("attributes").isObject());
-        assertFalse(payload.get("valid_from").asText().isBlank());
-        assertFalse(payload.get("valid_to").asText().isBlank());
+        OffsetDateTime.parse(payload.get("valid_from").asText());
+        assertTrue(payload.get("valid_to").isNull());
         return payload;
     }
 

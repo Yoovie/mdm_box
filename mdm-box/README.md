@@ -80,6 +80,12 @@ curl -X DELETE localhost:8080/api/metamodel/entities/legal_entity/draft/attribut
 `composed`, а список полей сверяется с выбранным `composed_type`. Маскирование применяется
 при чтении записей через API (`***`); в БД и в outbox значения остаются полными по ADR-007.
 
+`match_key` и `unique_per_entity` допустимы только для скалярных атрибутов с
+`multiple=false` (не для `composed`). Попытка добавить или сохранить draft-атрибут
+с таким сочетанием возвращает 400; UI снимает и блокирует эти флаги. Уже
+опубликованные схемы автоматически не мигрируются, но новая draft-версия не сможет
+сохранить недопустимую комбинацию.
+
 Публикация в той же транзакции генерирует физику (ADR-003): партиции
 `record_legal_entity` / `record_version_legal_entity` / `record_version_archive_legal_entity`,
 последовательность golden key, индексы по match/unique-атрибутам,
@@ -135,10 +141,17 @@ curl -X POST localhost:8080/api/records/create-request \
 Повторы request ID и запросы с одинаковыми match-ключами сериализуются advisory locks,
 поэтому параллельные create-request не создают дубли. Атрибуты, отсутствующие в
 published-схеме, отклоняются с ошибкой `неизвестный атрибут: <code>`; это же правило
-действует при обновлении и CSV-импорте. Для `multiple=true` значение должно быть массивом,
-каждый элемент проверяется по типу, enum и regex; для немножественного атрибута массив
-запрещён. Composed-объекты валидируются рекурсивно по `composed_type.fields`: проверяются
-обязательность, типы, regex, enum и отсутствие неизвестных полей на каждом уровне.
+действует при обновлении и CSV-импорте. Для `required=true` отсутствие значения, `null`,
+пустая/пробельная строка, а для `multiple=true` — пустой массив `[]` отклоняются 422;
+для необязательного атрибута отсутствие — это отсутствие ключа или `null`, а пустая
+строка не является валидной датой/таймстемпом. `date` проверяется строго как `YYYY-MM-DD`,
+`timestamp` — как ISO-8601 без часового пояса (`YYYY-MM-DDTHH:mm[:ss]`) или с offset/Z
+(`2026-12-10T12:30:00+03:00`). Для `multiple=true` значение должно быть массивом, каждый
+элемент проверяется по типу, enum, формату даты и regex; для немножественного атрибута
+массив запрещён. Composed-объекты валидируются рекурсивно по `composed_type.fields`: проверяются
+обязательность, типы, regex, enum, формат дат и отсутствие неизвестных полей на каждом уровне.
+Ошибки валидации собираются списком, не останавливаясь на первом поле. Уже созданные версии
+записей при чтении не ревалидируются (ADR-036).
 Для `ref` значение должно быть golden key с префиксом одной из сущностей `ref_targets`;
 запись с этим ключом должна существовать (архивные записи разрешены). Проверки выполняются
 и для каждого элемента множественной ссылки, и при обновлении. Полиморфные ссылки с
@@ -239,7 +252,8 @@ curl -X POST localhost:8080/api/records/export/legal_entity \
   заполнен, выгружаются только эти записи. Неизвестный ключ — 404, лимит 1000.
 - Колонки: `golden_key, record_status, record_version, entity_version, valid_from`
   (+ `valid_to, author, change_reason, created_at` для версий) и атрибуты
-  записи; атрибуты с маскированием выгружаются как `***`.
+  записи; атрибуты с маскированием выгружаются как `***`. Даты — ISO-8601;
+  открытый `valid_to` выгружается пустой ячейкой.
 - Ответ — `text/csv` в UTF-8 с BOM, `Content-Disposition: attachment` и
   `X-Export-Rows` с числом строк. Имя файла —
   `{entity}_{mode}_{yyyyMMdd_HHmmss}.csv`, например
@@ -285,7 +299,8 @@ curl -X PATCH localhost:8080/api/records/legal_entity/LE-000001 \\
 500 записей в одной короткой транзакции. Конверт и payload
 совпадают с событием обычного обновления.
 
-Отмена запланированной версии восстанавливает `valid_to = infinity` у текущей:
+Отмена запланированной версии открывает интервал текущей версии (`valid_to = 'infinity'`
+в БД, `valid_to: null` в API):
 
 ```bash
 curl -X DELETE localhost:8080/api/records/legal_entity/LE-000001/versions/2
@@ -309,7 +324,8 @@ curl -X DELETE localhost:8080/api/records/legal_entity/LE-000001/versions/2
   - `cancelled` — отменённая planned-версия (`approved`) или отклонённая (`rejected`)
     с заполненным `cancelled_at`; строка не удаляется.
 - Отмена запланированной версии переводит её `status = cancelled`, сохраняет аудит
-  и возвращает `current`-версии `valid_to = infinity`.
+  и возвращает `current`-версии открытый интервал (`valid_to = 'infinity'` в БД,
+  `valid_to: null` в API).
 - Наружу по умолчанию отдаются только `record.status = active` +
   `workflow_status = approved` + `status = current`; as-of не показывает
   неутверждённые и отменённые версии.
@@ -352,13 +368,17 @@ curl localhost:8080/api/records/legal_entity/LE-000001/versions
 на последней странице. Атрибутные фильтры передаются прямыми query-параметрами и работают
 только на равенство по `match_key`/`unique_per_entity`; для остальных возвращается 400
 `атрибут не индексирован: <code>`. `/versions` возвращает всю историю, включая будущие
-версии, по `record_version DESC`.
+версии, по `record_version DESC`. В ответах чтения `valid_from`/`valid_to` отдаются
+в ISO-8601; открытый интервал — `valid_to: null` (UI показывает `∞`). В БД открытый
+`valid_to` по-прежнему хранится как `timestamptz 'infinity'`.
 
 6. **События** Created/Updated/Deactivated лежат в `outbox_event` (конверт по ADR-007).
 Payload всегда содержит полный снапшот: `golden_key`, `record_version`, `entity_version`,
 `record_status`, `valid_from`, `valid_to`, `attributes`. Конверт также несёт
 `record_version` (версия записи, монотонна по golden key) и `entity_version` (версия
-метамодели-штампа); внутренние `id` наружу не отдаются.
+метамодели-штампа); внутренние `id` наружу не отдаются. В новых событиях `valid_from`/
+`valid_to` — ISO-8601, открытый `valid_to` — `null`; старые payload со строкой
+`"infinity"` не переписываются, потребители поддерживают оба формата.
 Поле `correlation_id` в конверте и `record_version` заполняется из `request_id` операции: для create-request — `request_id`, для update/deactivate — `request_id` (или UUID, если он не передан), для CSV — `file:row:hash`. Read-only лента доступна с фильтром и лимитом (1–500, по умолчанию 100):
 
 ```bash

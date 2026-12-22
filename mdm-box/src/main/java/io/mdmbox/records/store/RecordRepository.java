@@ -10,6 +10,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
 
+import io.mdmbox.common.ApiDates;
+
 /**
  * Доступ к записям и их версиям (ADR-003/016/017).
  * Чтение идёт по партициям через entity_id — секционирование прозрачно.
@@ -51,8 +53,8 @@ public class RecordRepository {
     private static final RowMapper<VersionRow> VERSION_MAPPER = (rs, n) -> new VersionRow(
             rs.getLong("id"), rs.getLong("record_id"), rs.getLong("entity_version_id"),
             rs.getInt("version"), rs.getString("value"),
-            rs.getString("valid_from"), rs.getString("valid_to"),
-            rs.getString("workflow_status"), rs.getString("cancelled_at"),
+            ApiDates.iso(rs.getString("valid_from")), ApiDates.iso(rs.getString("valid_to")),
+            rs.getString("workflow_status"), ApiDates.iso(rs.getString("cancelled_at")),
             rs.getString("status"));
 
     private final JdbcTemplate jdbc;
@@ -253,7 +255,8 @@ public class RecordRepository {
                         rs.getLong("id"), rs.getLong("entity_id"), rs.getLong("record_id"),
                         rs.getString("entity_code"), rs.getString("golden_key"),
                         rs.getInt("version"), rs.getInt("entity_version"), rs.getString("value"),
-                        rs.getString("record_status"), rs.getString("valid_from"), rs.getString("valid_to"),
+                        rs.getString("record_status"), ApiDates.iso(rs.getString("valid_from")),
+                        ApiDates.iso(rs.getString("valid_to")),
                         rs.getString("source_system"), rs.getString("correlation_id")),
                 limit);
     }
@@ -291,7 +294,7 @@ public class RecordRepository {
         return jdbc.query(sql.toString(), (rs, n) -> new RecordListRow(
                 rs.getLong("id"), rs.getString("golden_key"), rs.getString("status"),
                 rs.getInt("version"), rs.getLong("entity_version_id"),
-                rs.getString("valid_from"), rs.getString("value")), args.toArray());
+                ApiDates.iso(rs.getString("valid_from")), rs.getString("value")), args.toArray());
     }
 
     public List<VersionHistoryRow> findVersionHistory(long entityId, long recordId) {
@@ -305,9 +308,9 @@ public class RecordRepository {
                 """,
                 (rs, n) -> new VersionHistoryRow(
                         rs.getInt("version"), rs.getLong("entity_version_id"),
-                        rs.getString("valid_from"), rs.getString("valid_to"),
+                        ApiDates.iso(rs.getString("valid_from")), ApiDates.iso(rs.getString("valid_to")),
                         rs.getString("author"), rs.getString("change_reason"), rs.getString("value"),
-                        rs.getString("workflow_status"), rs.getString("cancelled_at"),
+                        rs.getString("workflow_status"), ApiDates.iso(rs.getString("cancelled_at")),
                         rs.getString("status")),
                 entityId, recordId);
     }
@@ -325,9 +328,9 @@ public class RecordRepository {
                 """,
                 (rs, n) -> new ExportVersionRow(
                         rs.getInt("version"), rs.getLong("entity_version_id"),
-                        rs.getString("valid_from"), rs.getString("valid_to"),
+                        ApiDates.iso(rs.getString("valid_from")), ApiDates.iso(rs.getString("valid_to")),
                         rs.getString("author"), rs.getString("change_reason"),
-                        rs.getString("created_at"), rs.getString("value")),
+                        ApiDates.iso(rs.getString("created_at")), rs.getString("value")),
                 entityId, recordId);
     }
 

@@ -333,6 +333,9 @@ export function MetamodelPage() {
       if (attributeForm.refTargets.some(target => !known.has(target))) return setFormError('Ссылка содержит несуществующую сущность')
     }
     if (attributeForm.dataType === 'composed' && !composedTypes.data?.some(type => type.code === attributeForm.composedType)) return setFormError('Выберите существующий составной тип')
+    if ((attributeForm.matchKey || attributeForm.unique) && (attributeForm.multiple || attributeForm.dataType === 'composed')) {
+      return setFormError('match_key и unique_per_entity недоступны для multiple и composed')
+    }
     if (attributeForm.maskingPolicy === 'partial' && attributeForm.dataType !== 'composed') return setFormError('Частичное маскирование доступно только для составного типа')
     if (attributeForm.maskingPolicy === 'partial' && !attributeForm.maskingFields.length) return setFormError('Выберите хотя бы одно поле для частичного маскирования')
     const regexSupported = regexDataTypes.includes(attributeForm.dataType)
@@ -386,7 +389,9 @@ export function MetamodelPage() {
       enumType: attribute.enum_type || '', enumOptions: jsonList(attribute.enum_options).join(', '),
       refTargets: jsonList(attribute.ref_targets),
       composedType: attribute.composed_type || '', regex: validationRegex(attribute.validation),
-      required: attribute.required, matchKey: attribute.match_key, unique: attribute.unique_per_entity,
+      required: attribute.required,
+      matchKey: attribute.multiple || attribute.data_type === 'composed' ? false : attribute.match_key,
+      unique: attribute.multiple || attribute.data_type === 'composed' ? false : attribute.unique_per_entity,
       multiple: attribute.multiple, personalData: attribute.personal_data,
       maskingPolicy: attribute.masking_policy || 'none',
       maskingFields: jsonList(attribute.masking_fields),
@@ -487,7 +492,9 @@ export function MetamodelPage() {
                         maskingPolicy: dataType === 'composed' || attributeForm.maskingPolicy !== 'partial'
                           ? attributeForm.maskingPolicy : 'none',
                         maskingFields: dataType === 'composed' ? attributeForm.maskingFields : [],
-                        composedType: dataType === 'composed' ? attributeForm.composedType : '' })
+                        composedType: dataType === 'composed' ? attributeForm.composedType : '',
+                        matchKey: dataType === 'composed' ? false : attributeForm.matchKey,
+                        unique: dataType === 'composed' ? false : attributeForm.unique })
                     }}>{dataTypes.map(type => <option key={type}>{type}</option>)}</Select></div></div>
                   {attributeForm.dataType === 'enum' && <div className="grid gap-3 md:grid-cols-2">
                     <div>
@@ -520,7 +527,9 @@ export function MetamodelPage() {
                         <Label htmlFor="attribute-multiple">Множественность</Label>
                         <div className="flex h-9 items-center">
                           <input id="attribute-multiple" type="checkbox" className="h-4 w-4 accent-slate-700" checked={attributeForm.multiple}
-                            onChange={e => setAttributeForm({ ...attributeForm, multiple: e.target.checked })} />
+                            onChange={e => setAttributeForm({ ...attributeForm, multiple: e.target.checked,
+                              matchKey: e.target.checked ? false : attributeForm.matchKey,
+                              unique: e.target.checked ? false : attributeForm.unique })} />
                         </div>
                       </div>
                       <div title="Скрывать значения при чтении записей через API">
@@ -543,11 +552,13 @@ export function MetamodelPage() {
                     <div className="grid gap-3 border-t pt-3 md:grid-cols-3">
                       <label className="flex items-center gap-2 text-sm text-slate-700">
                         <input id="attribute-match-key" type="checkbox" className="h-4 w-4 accent-slate-700" checked={attributeForm.matchKey}
+                          disabled={attributeForm.multiple || attributeForm.dataType === 'composed'}
                           onChange={e => setAttributeForm({ ...attributeForm, matchKey: e.target.checked })} />
                         Ключ матчинга (match_key)
                       </label>
                       <label className="flex items-center gap-2 text-sm text-slate-700">
                         <input id="attribute-unique" type="checkbox" className="h-4 w-4 accent-slate-700" checked={attributeForm.unique}
+                          disabled={attributeForm.multiple || attributeForm.dataType === 'composed'}
                           onChange={e => setAttributeForm({ ...attributeForm, unique: e.target.checked })} />
                         Уникальный в сущности (unique_per_entity)
                       </label>

@@ -19,7 +19,7 @@ const primitives = [
   { code: 'decimal', description: 'Число с дробной частью', example: '12345.67' },
   { code: 'boolean', description: 'Логический (да/нет)', example: 'true' },
   { code: 'date', description: 'Календарная дата', example: '2026-12-10' },
-  { code: 'timestamp', description: 'Дата и время с часовым поясом', example: '2026-12-10T12:30:00+03:00' },
+  { code: 'timestamp', description: 'Дата и время ISO-8601 (локальное или с часовым поясом)', example: '2026-12-10T12:30:00+03:00' },
 ]
 
 function parseFields(value: string) {

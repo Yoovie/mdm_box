@@ -153,6 +153,8 @@ E2E создаёт собственную сущность `ui_vendor_*` и **з
   - `409` — конфликт состояния, несовпадение `expected_version`, дубль атрибута,
     повторное решение по заявке;
   - `422` — `REJECTED` и ошибки валидации атрибутов записи.
+- Системные даты API/outbox/CSV — ISO-8601; открытый `valid_to` — `null` в JSON
+  (в БД `'infinity'`, в CSV пустая ячейка), UI показывает `∞` (ADR-038).
 - Все JSON-запросы и ответы — `snake_case` через глобальную Jackson naming strategy
   (`request_source_system`, `request_id`, `entity_code`, `data_type`, `key_prefix`).
   В request-контрактах, журналах запросов, CSV и очереди PENDING используются
@@ -182,6 +184,9 @@ E2E создаёт собственную сущность `ui_vendor_*` и **з
   одной из сущностей `ref_targets` и существованию записи с указанным golden key;
   архивная цель легитимна, каскадов нет. Пустой или неизвестный `ref_targets` запрещает
   публикацию версии метамодели. Ошибки собирать списком, не останавливаться на первой.
+  `required=true` отклоняет пустую/пробельную строку и `[]` для `multiple`; `date` —
+  строго `YYYY-MM-DD`, `timestamp` — ISO-8601 локально или с offset/Z (ADR-038).
+  `match_key`/`unique_per_entity` запрещены для `multiple=true` и `composed`.
 - Пагинация outbox: `limit` 1–500 (по умолчанию 100), фильтр `entity`.
 - Список записей: keyset по `record.id ASC`, `limit` по умолчанию 50 и hard cap 200,
   `cursor = next_cursor`; без `OFFSET` и `COUNT(*)`. Атрибутные фильтры — прямые

@@ -1,4 +1,4 @@
-import { useEffect, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { Upload } from 'lucide-react'
 import { api, type CsvReport } from '@/lib/api'
@@ -21,8 +21,16 @@ export function ImportPage() {
   const [author, setAuthor] = usePageState('import.author', 'steward')
   const [changeReason, setChangeReason] = usePageState('import.changeReason', '')
   const [file, setFile] = usePageState<File | null>('import.file', null)
+  const [fileInputKey, setFileInputKey] = useState(0)
   const [formError, setFormError] = usePageState('import.formError', '')
   const [report, setReport] = usePageState<CsvReport | null>('import.report', null)
+  function resetImportContext() {
+    setFile(null)
+    setFileInputKey(value => value + 1)
+    setReport(null)
+    setFormError('')
+    setChangeReason('')
+  }
   useEffect(() => {
     if (activeEntities.length) setEntity(value => activeEntities.some(item => item.code === value) ? value : activeEntities[0].code)
   }, [activeEntities, setEntity])
@@ -70,10 +78,10 @@ export function ImportPage() {
     <div className="space-y-5 p-6">
       <Panel><PanelHeader><PanelTitle>Загрузка файла</PanelTitle><PanelDescription>{panelHint}</PanelDescription></PanelHeader><PanelContent><form onSubmit={submit} className="space-y-3">
         <div className="grid grid-cols-[180px_240px_240px_1fr_auto] items-end gap-3">
-          <div><Label htmlFor="import-mode">Операция</Label><Select id="import-mode" value={mode} onChange={e => { setMode(e.target.value as 'create' | 'update' | 'deactivate'); setReport(null); setFormError('') }}><option value="create">Создание</option><option value="update">Обновление</option><option value="deactivate">Архивация</option></Select></div>
-          <div><Label htmlFor="import-entity">Сущность</Label><Select id="import-entity" value={entity} onChange={e => setEntity(e.target.value)}><option value="">Выберите сущность</option>{activeEntities.map(item => <option key={item.code} value={item.code}>{item.code}</option>)}</Select></div>
+          <div><Label htmlFor="import-mode">Операция</Label><Select id="import-mode" value={mode} onChange={e => { setMode(e.target.value as 'create' | 'update' | 'deactivate'); resetImportContext() }}><option value="create">Создание</option><option value="update">Обновление</option><option value="deactivate">Архивация</option></Select></div>
+          <div><Label htmlFor="import-entity">Сущность</Label><Select id="import-entity" value={entity} onChange={e => { setEntity(e.target.value); resetImportContext() }}><option value="">Выберите сущность</option>{activeEntities.map(item => <option key={item.code} value={item.code}>{item.code}</option>)}</Select></div>
           <div><Label htmlFor="import-source">Request source system</Label><Input id="import-source" value={requestSourceSystem} onChange={e => setRequestSourceSystem(e.target.value)} /></div>
-          <div><Label htmlFor="csv-file">CSV-файл</Label><Input id="csv-file" type="file" accept=".csv,text/csv" onChange={e => setFile(e.target.files?.[0] || null)} className="px-2 py-1.5" /></div>
+          <div><Label htmlFor="csv-file">CSV-файл</Label><Input key={fileInputKey} id="csv-file" type="file" accept=".csv,text/csv" onChange={e => setFile(e.target.files?.[0] || null)} className="px-2 py-1.5" /></div>
           <Button type="submit" disabled={importCsv.isPending}><Upload className="h-4 w-4" />{importCsv.isPending ? 'Обработка…' : actionWord}</Button>
         </div>
         {mode !== 'create' && <div className="grid grid-cols-[240px_1fr] items-end gap-3">

@@ -215,16 +215,18 @@ public class RecordController {
     }
 
     private Map<String, Object> toResponse(RecordRow record, VersionRow version) {
-        return Map.of(
-                "golden_key", record.goldenKey(),
-                "record_status", record.status(),
-                "record_version", version.version(),
-                "workflow_status", version.workflowStatus(),
-                "status", version.status(),
-                "entity_version", entityVersionNumber(version.entityVersionId()),
-                "valid_from", version.validFrom(),
-                "valid_to", version.validTo(),
-                "attributes", readMaskedAttributes(version.value(), record.goldenKey(), version.entityVersionId()));
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("golden_key", record.goldenKey());
+        response.put("record_status", record.status());
+        response.put("record_version", version.version());
+        response.put("workflow_status", version.workflowStatus());
+        response.put("status", version.status());
+        response.put("entity_version", entityVersionNumber(version.entityVersionId()));
+        response.put("valid_from", version.validFrom());
+        response.put("valid_to", version.validTo());
+        response.put("attributes",
+                readMaskedAttributes(version.value(), record.goldenKey(), version.entityVersionId()));
+        return response;
     }
 
     private int entityVersionNumber(long entityVersionId) {

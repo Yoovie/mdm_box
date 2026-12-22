@@ -76,6 +76,10 @@ public class RecordValidator {
                 errors.add("атрибут " + path + ": значение должно быть JSON-массивом");
                 return;
             }
+            if (value.isEmpty() && field.required()) {
+                errors.add(missingRequiredMessage(path));
+                return;
+            }
             for (int i = 0; i < value.size(); i++) {
                 validateSingleValue(field, value.get(i), path + "[" + i + "]", errors, visiting);
             }
@@ -90,6 +94,20 @@ public class RecordValidator {
 
     private void validateSingleValue(FieldSpec field, JsonNode value, String path,
                                      List<String> errors, Set<String> visiting) {
+        if (field.required() && value.isTextual() && value.asText().isBlank()) {
+            errors.add(missingRequiredMessage(path));
+            return;
+        }
+        if ("date".equals(field.dataType()) && value.isTextual()
+                && !isValidDate(value.asText())) {
+            errors.add("атрибут " + path + ": неверный формат даты (ожидается YYYY-MM-DD)");
+            return;
+        }
+        if ("timestamp".equals(field.dataType()) && value.isTextual()
+                && !isValidTimestamp(value.asText())) {
+            errors.add("атрибут " + path + ": неверный формат timestamp (ожидается ISO-8601)");
+            return;
+        }
         boolean ok = switch (field.dataType()) {
             case "string", "date", "timestamp" -> value.isTextual();
             case "integer" -> value.isIntegralNumber();
@@ -174,6 +192,38 @@ public class RecordValidator {
             errors.add("атрибут " + path + ": битый composed_type " + type);
         } finally {
             visiting.remove(type);
+        }
+    }
+
+    private String missingRequiredMessage(String path) {
+        int dot = path.lastIndexOf('.');
+        if (dot < 0) {
+            return "обязательный атрибут отсутствует: " + path;
+        }
+        return "атрибут " + path.substring(0, dot)
+                + ": обязательное поле отсутствует: " + path.substring(dot + 1);
+    }
+
+    private boolean isValidDate(String value) {
+        try {
+            java.time.LocalDate.parse(value);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private boolean isValidTimestamp(String value) {
+        try {
+            java.time.OffsetDateTime.parse(value);
+            return true;
+        } catch (Exception ignored) {
+            try {
+                java.time.LocalDateTime.parse(value);
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
         }
     }
 

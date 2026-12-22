@@ -1,5 +1,6 @@
 package io.mdmbox;
 
+import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -159,7 +160,7 @@ class ApiContractTest {
                 10L, 1L, "LE-000001", "active", 100L);
         RecordRepository.VersionRow version = new RecordRepository.VersionRow(
                 100L, 10L, 7L, 2, "{\"inn\":\"7707083893\"}",
-                "2026-01-01T00:00:00Z", "infinity", "approved", null, "current");
+                "2026-01-01T00:00:00Z", null, "approved", null, "current");
         when(recordRepository.findByGoldenKey(1L, "LE-000001")).thenReturn(Optional.of(record));
         when(recordRepository.findCurrentVersion(record)).thenReturn(Optional.of(version));
         when(metamodelRepository.versionNumbers(List.of(7L))).thenReturn(Map.of(7L, 3));
@@ -169,17 +170,20 @@ class ApiContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.record_version").value(2))
                 .andExpect(jsonPath("$.entity_version").value(3))
+                .andExpect(jsonPath("$.valid_from").value("2026-01-01T00:00:00Z"))
+                .andExpect(jsonPath("$.valid_to").value(nullValue()))
                 .andExpect(jsonPath("$.version").doesNotExist())
                 .andExpect(jsonPath("$.entity_version_id").doesNotExist());
 
         when(recordRepository.findVersionHistory(1L, 10L)).thenReturn(List.of(
                 new RecordRepository.VersionHistoryRow(2, 7L, "2026-01-01T00:00:00Z",
-                        "infinity", "steward", "правка", "{\"inn\":\"7707083893\"}",
+                        null, "steward", "правка", "{\"inn\":\"7707083893\"}",
                         "approved", null, "current")));
         recordsMvc.perform(get("/api/records/legal_entity/LE-000001/versions"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].record_version").value(2))
                 .andExpect(jsonPath("$[0].entity_version").value(3))
+                .andExpect(jsonPath("$[0].valid_to").value(nullValue()))
                 .andExpect(jsonPath("$[0].version").doesNotExist())
                 .andExpect(jsonPath("$[0].entity_version_id").doesNotExist());
     }

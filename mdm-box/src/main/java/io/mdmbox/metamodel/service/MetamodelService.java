@@ -658,6 +658,14 @@ public class MetamodelService {
                 throw new ApiException("составной тип в архиве, использовать нельзя: " + spec.composedType());
             }
         }
+        if (spec.matchKey() && (spec.multiple() || "composed".equals(spec.dataType()))) {
+            throw new ApiException("match_key не поддерживается для атрибута "
+                    + (spec.multiple() ? "с multiple=true" : "типа composed") + ": " + spec.code());
+        }
+        if (spec.uniquePerEntity() && (spec.multiple() || "composed".equals(spec.dataType()))) {
+            throw new ApiException("unique_per_entity не поддерживается для атрибута "
+                    + (spec.multiple() ? "с multiple=true" : "типа composed") + ": " + spec.code());
+        }
         validateValidation(spec);
         validateMasking(spec);
     }

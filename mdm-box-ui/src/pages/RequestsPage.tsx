@@ -204,7 +204,7 @@ function missingRequired(fields: FieldSpec[], values: Record<string, unknown>, c
       const items = Array.isArray(raw) ? raw : []
       const present = items
         .map(item => convertValue({ ...field, multiple: false }, item, composedTypes, depth + 1))
-        .filter(item => item !== undefined)
+        .filter(item => item !== undefined && !(typeof item === 'string' && item.trim() === ''))
       if (field.required && !present.length) missing.push(label)
       if (field.data_type === 'composed' && present.length) {
         const nestedFields = fieldsOfComposedType(field.composed_type, composedTypes)
@@ -215,7 +215,8 @@ function missingRequired(fields: FieldSpec[], values: Record<string, unknown>, c
       continue
     }
     const converted = convertValue(field, raw, composedTypes, depth + 1)
-    if (field.required && converted === undefined) { missing.push(label); continue }
+    if (field.required && (converted === undefined
+      || (typeof converted === 'string' && converted.trim() === ''))) { missing.push(label); continue }
     if (field.data_type === 'composed' && converted && typeof converted === 'object' && !Array.isArray(converted)) {
       missing.push(...missingRequired(fieldsOfComposedType(field.composed_type, composedTypes), converted as Record<string, unknown>, composedTypes, `${label}: `, depth + 1))
     }
@@ -516,6 +517,7 @@ export function RequestsPage() {
     setTarget(null)
     setKeyInput('')
     setInitializedSnapshot('')
+    setEdit(value => ({ ...value, reason: '', validFrom: '' }))
     resetEditor()
   }
 
@@ -536,6 +538,7 @@ export function RequestsPage() {
     if (!keyInput.trim()) return showError(new Error('Укажите golden key'))
     setInitializedSnapshot('')
     setRequestCode(newRequestCode())
+    setEdit(value => ({ ...value, reason: '', validFrom: '' }))
     setTarget({ entity, key: keyInput.trim() })
   }
 

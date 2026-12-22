@@ -57,16 +57,16 @@ export function ChecksPage() {
   const [rulesEntity, setRulesEntity] = usePageState('checks.rulesEntity', '')
   const selectedEntity = rulesEntity || activeEntities[0]?.code || ''
 
-  const [formOpen, setFormOpen] = usePageState('checks.formOpen', false)
-  const [editingCode, setEditingCode] = usePageState<string | null>('checks.editingCode', null)
-  const [form, setForm] = usePageState<RuleForm>('checks.form', emptyForm)
-  const [ruleError, setRuleError] = usePageState('checks.ruleError', '')
-  const [ruleNotice, setRuleNotice] = usePageState('checks.ruleNotice', '')
+  const [formOpen, setFormOpen] = usePageState('checks.formOpen.v2', false)
+  const [editingCode, setEditingCode] = usePageState<string | null>('checks.editingCode.v2', null)
+  const [form, setForm] = usePageState<RuleForm>('checks.form.v2', emptyForm)
+  const [ruleError, setRuleError] = usePageState('checks.ruleError.v2', '')
+  const [ruleNotice, setRuleNotice] = usePageState('checks.ruleNotice.v2', '')
 
   const [runEntity, setRunEntity] = usePageState('checks.runEntity', '')
   const [includeArchived, setIncludeArchived] = usePageState('checks.includeArchived', false)
-  const [runResult, setRunResult] = usePageState<DqRunSummary | null>('checks.runResult', null)
-  const [viewedRun, setViewedRun] = usePageState<DqRunSummary | null>('checks.viewedRun', null)
+  const [runResult, setRunResult] = usePageState<DqRunSummary | null>('checks.runResult.v2', null)
+  const [viewedRun, setViewedRun] = usePageState<DqRunSummary | null>('checks.viewedRun.v2', null)
   const [runError, setRunError] = usePageState('checks.runError', '')
 
   const description = useQuery({
@@ -120,7 +120,9 @@ export function ChecksPage() {
   const runChecks = useMutation({
     mutationFn: () => api.runChecks({ entity_code: runEntity || undefined, include_archived: includeArchived }),
     onSuccess: data => {
-      setRunResult(data); setViewedRun(null); setRunError('')
+      const maybeLegacy = data as DqRunSummary & { run?: DqRunSummary }
+      setRunResult(maybeLegacy.run && !maybeLegacy.id ? maybeLegacy.run : data)
+      setViewedRun(null); setRunError('')
       void queryClient.invalidateQueries({ queryKey: ['dq-runs', runEntity] })
     },
     onError: error => { setRunError(errorText(error)); setRunResult(null); setViewedRun(null) },
