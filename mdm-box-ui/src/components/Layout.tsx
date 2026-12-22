@@ -1,4 +1,4 @@
-import { ClipboardCheck, Database, Download, FilePlus2, Files, Radio, Shapes, Upload } from 'lucide-react'
+import { ClipboardCheck, Database, Download, FilePlus2, Files, Inbox, Radio, Shapes, Upload } from 'lucide-react'
 import { NavLink, Outlet } from 'react-router-dom'
 import { cn } from '@/lib/utils'
 
@@ -10,6 +10,7 @@ const navigation = [
   { to: '/export', label: 'Экспорт', icon: Download },
   { to: '/outbox', label: 'События', icon: Radio },
   { to: '/checks', label: 'Проверки', icon: ClipboardCheck },
+  { to: '/steward', label: 'Стюард', icon: Inbox },
   { to: '/types', label: 'Типы данных', icon: Shapes },
 ]
 

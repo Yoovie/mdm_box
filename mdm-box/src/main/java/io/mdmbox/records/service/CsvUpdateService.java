@@ -44,7 +44,7 @@ public class CsvUpdateService {
     public record CsvUpdateResponse(String file, int total, int succeeded, int rejected,
                                     int failed, List<CsvUpdateRowResult> rows) {}
 
-    public record CsvUpdateRowResult(int row, String source_request_id, String result,
+    public record CsvUpdateRowResult(int row, String request_id, String result,
                                      String golden_key, Integer version, List<String> errors) {}
 
     private static final String OPERATION = "UPDATE";
@@ -70,9 +70,9 @@ public class CsvUpdateService {
         this.transactions = new TransactionTemplate(transactionManager);
     }
 
-    public CsvUpdateResponse importCsv(MultipartFile file, String sourceSystem, String entityCode,
+    public CsvUpdateResponse importCsv(MultipartFile file, String requestSourceSystem, String entityCode,
                                        String author, String changeReason) {
-        requireText(sourceSystem, "source_system");
+        requireText(requestSourceSystem, "request_source_system");
         requireText(entityCode, "entity_code");
         requireText(author, "author");
         requireText(changeReason, "change_reason");
@@ -103,7 +103,7 @@ public class CsvUpdateService {
             int rowNumber = 0;
             while ((row = parser.readRow()) != null) {
                 rowNumber++;
-                report.add(importRow(entity, sourceSystem, author, changeReason, filename,
+                report.add(importRow(entity, requestSourceSystem, author, changeReason, filename,
                         rowNumber, header, keyIndex, row, schema));
             }
         } catch (IOException e) {
@@ -116,7 +116,7 @@ public class CsvUpdateService {
                 rejected, failed, report);
     }
 
-    private CsvUpdateRowResult importRow(EntityRow entity, String sourceSystem, String author,
+    private CsvUpdateRowResult importRow(EntityRow entity, String requestSourceSystem, String author,
                                          String changeReason, String filename, int rowNumber,
                                          List<String> header, int keyIndex, List<String> row,
                                          Map<String, AttributeRow> schema) {
@@ -138,7 +138,7 @@ public class CsvUpdateService {
             }
         }
         try {
-            return transactions.execute(status -> updateRow(entity, sourceSystem, author, changeReason,
+            return transactions.execute(status -> updateRow(entity, requestSourceSystem, author, changeReason,
                     requestId, rowNumber, goldenKey, attributes));
         } catch (RuntimeException e) {
             return new CsvUpdateRowResult(rowNumber, requestId, "ERROR",
@@ -147,11 +147,11 @@ public class CsvUpdateService {
         }
     }
 
-    private CsvUpdateRowResult updateRow(EntityRow entity, String sourceSystem, String author,
+    private CsvUpdateRowResult updateRow(EntityRow entity, String requestSourceSystem, String author,
                                          String changeReason, String requestId, int rowNumber,
                                          String goldenKey, Map<String, Object> attributes) {
-        requestLog.lock("csv-update", entity.code(), sourceSystem, requestId);
-        CsvRequestLog.Entry logged = requestLog.find(OPERATION, sourceSystem, requestId, entity.code());
+        requestLog.lock("csv-update", entity.code(), requestSourceSystem, requestId);
+        CsvRequestLog.Entry logged = requestLog.find(OPERATION, requestSourceSystem, requestId, entity.code());
         if (logged != null) {
             if ("OK_UPDATED".equals(logged.result())) {
                 return new CsvUpdateRowResult(rowNumber, requestId, "OK_EXISTING",
@@ -161,22 +161,22 @@ public class CsvUpdateService {
                     logged.goldenKey(), null, logged.errors());
         }
         if (goldenKey.isEmpty()) {
-            return reject(entity, sourceSystem, requestId, rowNumber, goldenKey,
+            return reject(entity, requestSourceSystem, requestId, rowNumber, goldenKey,
                     List.of("колонка " + KEY_COLUMN + " обязательна"));
         }
 
         RecordRow record = records.findByGoldenKeyForUpdate(entity.id(), goldenKey).orElse(null);
         if (record == null) {
-            return reject(entity, sourceSystem, requestId, rowNumber, goldenKey,
+            return reject(entity, requestSourceSystem, requestId, rowNumber, goldenKey,
                     List.of("запись " + goldenKey + " не найдена"));
         }
         if (!"active".equals(record.status())) {
-            return reject(entity, sourceSystem, requestId, rowNumber, goldenKey,
+            return reject(entity, requestSourceSystem, requestId, rowNumber, goldenKey,
                     List.of("нельзя обновить запись со статусом " + record.status()));
         }
         var current = records.findCurrentVersion(record).orElse(null);
         if (current == null) {
-            return reject(entity, sourceSystem, requestId, rowNumber, goldenKey,
+            return reject(entity, requestSourceSystem, requestId, rowNumber, goldenKey,
                     List.of("у записи нет текущей версии: " + goldenKey));
         }
 
@@ -191,20 +191,20 @@ public class CsvUpdateService {
 
         try {
             var response = updateRecords.apply(entity.code(), goldenKey, new UpdateRequest(
-                    current.version(), sourceSystem, requestId, author, changeReason, null, merged));
-            requestLog.log(OPERATION, sourceSystem, requestId, entity.code(), goldenKey,
+                    current.version(), requestSourceSystem, requestId, author, changeReason, null, merged));
+            requestLog.log(OPERATION, requestSourceSystem, requestId, entity.code(), goldenKey,
                     "OK_UPDATED", response.version(), null);
             return new CsvUpdateRowResult(rowNumber, requestId, "OK_UPDATED",
                     goldenKey, response.version(), null);
         } catch (ApiException e) {
-            return reject(entity, sourceSystem, requestId, rowNumber, goldenKey,
+            return reject(entity, requestSourceSystem, requestId, rowNumber, goldenKey,
                     List.of(e.getMessage()));
         }
     }
 
-    private CsvUpdateRowResult reject(EntityRow entity, String sourceSystem, String requestId,
+    private CsvUpdateRowResult reject(EntityRow entity, String requestSourceSystem, String requestId,
                                       int rowNumber, String goldenKey, List<String> errors) {
-        requestLog.log(OPERATION, sourceSystem, requestId, entity.code(), goldenKey,
+        requestLog.log(OPERATION, requestSourceSystem, requestId, entity.code(), goldenKey,
                 "REJECTED", null, errors);
         return new CsvUpdateRowResult(rowNumber, requestId, "REJECTED",
                 goldenKey.isEmpty() ? null : goldenKey, null, errors);

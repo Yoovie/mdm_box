@@ -17,7 +17,7 @@ export function ImportPage() {
   const activeEntities = (entities.data ?? []).filter(item => item.status !== 'archived')
   const [mode, setMode] = usePageState<'create' | 'update' | 'deactivate'>('import.mode', 'create')
   const [entity, setEntity] = usePageState('import.entity', '')
-  const [sourceSystem, setSourceSystem] = usePageState('import.sourceSystem', 'legacy')
+  const [requestSourceSystem, setRequestSourceSystem] = usePageState('import.requestSourceSystem', 'legacy')
   const [author, setAuthor] = usePageState('import.author', 'steward')
   const [changeReason, setChangeReason] = usePageState('import.changeReason', '')
   const [file, setFile] = usePageState<File | null>('import.file', null)
@@ -28,16 +28,16 @@ export function ImportPage() {
   }, [activeEntities, setEntity])
   const importCsv = useMutation({
     mutationFn: () => mode === 'update'
-      ? api.importCsvUpdates(file!, sourceSystem, entity, author, changeReason)
+      ? api.importCsvUpdates(file!, requestSourceSystem, entity, author, changeReason)
       : mode === 'deactivate'
-        ? api.importCsvDeactivations(file!, sourceSystem, entity, author, changeReason)
-        : api.importCsv(file!, sourceSystem, entity),
+        ? api.importCsvDeactivations(file!, requestSourceSystem, entity, author, changeReason)
+        : api.importCsv(file!, requestSourceSystem, entity),
     onSuccess: data => { setReport(data); setFormError('') },
     onError: error => { setFormError(errorText(error)); setReport(null) },
   })
   function submit(event: FormEvent) {
     event.preventDefault(); setFormError(''); setReport(null)
-    if (!entity || !sourceSystem.trim()) return setFormError('Выберите сущность и укажите source system')
+    if (!entity || !requestSourceSystem.trim()) return setFormError('Выберите сущность и укажите request source system')
     if (mode !== 'create' && (!author.trim() || !changeReason.trim())) return setFormError('Для этой операции заполните автора и причину изменения')
     if (!file) return setFormError('Выберите CSV-файл')
     if (!file.name.toLowerCase().endsWith('.csv')) return setFormError('Файл должен иметь расширение .csv')
@@ -49,8 +49,9 @@ export function ImportPage() {
   const existing = report?.rows.filter(row => row.result === 'OK_EXISTING').length || 0
   const successCount = mode === 'update' ? updated : mode === 'deactivate' ? archived : created
   const rejectedRows = report?.rows.filter(row => row.result === 'REJECTED') || []
+  const pendingRows = report?.rows.filter(row => row.result === 'PENDING') || []
   const cards: [string, number][] = mode === 'create'
-    ? [['Всего строк', report?.total || 0], ['Создано', successCount], ['Уже существует', existing], ['Отклонено', report?.rejected || 0]]
+    ? [['Всего строк', report?.total || 0], ['Создано', successCount], ['Уже существует', existing], ['На ревью', report?.pending || 0], ['Отклонено', report?.rejected || 0]]
     : mode === 'update'
       ? [['Всего строк', report?.total || 0], ['Обновлено', successCount], ['Повторно пропущено', existing], ['Отклонено', report?.rejected || 0]]
       : [['Всего строк', report?.total || 0], ['Архивировано', successCount], ['Повторно пропущено', existing], ['Отклонено', report?.rejected || 0]]
@@ -71,7 +72,7 @@ export function ImportPage() {
         <div className="grid grid-cols-[180px_240px_240px_1fr_auto] items-end gap-3">
           <div><Label htmlFor="import-mode">Операция</Label><Select id="import-mode" value={mode} onChange={e => { setMode(e.target.value as 'create' | 'update' | 'deactivate'); setReport(null); setFormError('') }}><option value="create">Создание</option><option value="update">Обновление</option><option value="deactivate">Архивация</option></Select></div>
           <div><Label htmlFor="import-entity">Сущность</Label><Select id="import-entity" value={entity} onChange={e => setEntity(e.target.value)}><option value="">Выберите сущность</option>{activeEntities.map(item => <option key={item.code} value={item.code}>{item.code}</option>)}</Select></div>
-          <div><Label htmlFor="import-source">Source system</Label><Input id="import-source" value={sourceSystem} onChange={e => setSourceSystem(e.target.value)} /></div>
+          <div><Label htmlFor="import-source">Request source system</Label><Input id="import-source" value={requestSourceSystem} onChange={e => setRequestSourceSystem(e.target.value)} /></div>
           <div><Label htmlFor="csv-file">CSV-файл</Label><Input id="csv-file" type="file" accept=".csv,text/csv" onChange={e => setFile(e.target.files?.[0] || null)} className="px-2 py-1.5" /></div>
           <Button type="submit" disabled={importCsv.isPending}><Upload className="h-4 w-4" />{importCsv.isPending ? 'Обработка…' : actionWord}</Button>
         </div>
@@ -81,10 +82,13 @@ export function ImportPage() {
         </div>}
       </form>{formError && <ErrorAlert className="mt-4">{formError}</ErrorAlert>}</PanelContent></Panel>
       {report && <>
-        <div className="grid grid-cols-4 gap-3">{cards.map(([label, value]) => <Panel key={label}><PanelContent className="py-4"><div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{label}</div><div className="mt-1 font-mono text-2xl font-semibold">{value}</div></PanelContent></Panel>)}</div>
+        <div className={mode === 'create' ? 'grid grid-cols-5 gap-3' : 'grid grid-cols-4 gap-3'}>{cards.map(([label, value]) => <Panel key={label}><PanelContent className="py-4"><div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{label}</div><div className="mt-1 font-mono text-2xl font-semibold">{value}</div></PanelContent></Panel>)}</div>
         {report.failed > 0 && <ErrorAlert>Ошибки обработки: {report.failed}. Подробности доступны в построчном ответе сервера.</ErrorAlert>}
+        {mode === 'create' && pendingRows.length > 0 && <Panel><PanelHeader><PanelTitle>PENDING-строки</PanelTitle><PanelDescription>{report.file} · переданы data steward</PanelDescription></PanelHeader><PanelContent className="p-0">
+          <Table><TableHeader><TableRow><TableHead>Строка</TableHead><TableHead>Request ID</TableHead><TableHead>Причина</TableHead></TableRow></TableHeader><TableBody>{pendingRows.map(row => <TableRow key={row.request_id}><TableCell className="mono">{row.row}</TableCell><TableCell className="mono">{row.request_id}</TableCell><TableCell>{row.errors?.join('; ')}</TableCell></TableRow>)}</TableBody></Table>
+        </PanelContent></Panel>}
         <Panel><PanelHeader><PanelTitle>REJECTED-строки</PanelTitle><PanelDescription>{report.file} · причины отклонения валидации</PanelDescription></PanelHeader><PanelContent className="p-0">
-          {!rejectedRows.length ? <div className="p-4"><Empty>Отклонённых строк нет</Empty></div> : <Table><TableHeader><TableRow><TableHead>Строка</TableHead><TableHead>Request ID</TableHead><TableHead>Golden key</TableHead><TableHead>Причины</TableHead></TableRow></TableHeader><TableBody>{rejectedRows.map(row => <TableRow key={row.source_request_id}><TableCell className="mono">{row.row}</TableCell><TableCell className="mono">{row.source_request_id}</TableCell><TableCell className="mono">{row.golden_key || '—'}</TableCell><TableCell className="text-red-800">{row.errors?.join('; ')}</TableCell></TableRow>)}</TableBody></Table>}
+          {!rejectedRows.length ? <div className="p-4"><Empty>Отклонённых строк нет</Empty></div> : <Table><TableHeader><TableRow><TableHead>Строка</TableHead><TableHead>Request ID</TableHead><TableHead>Golden key</TableHead><TableHead>Причины</TableHead></TableRow></TableHeader><TableBody>{rejectedRows.map(row => <TableRow key={row.request_id}><TableCell className="mono">{row.row}</TableCell><TableCell className="mono">{row.request_id}</TableCell><TableCell className="mono">{row.golden_key || '—'}</TableCell><TableCell className="text-red-800">{row.errors?.join('; ')}</TableCell></TableRow>)}</TableBody></Table>}
         </PanelContent></Panel>
       </>}
     </div></>

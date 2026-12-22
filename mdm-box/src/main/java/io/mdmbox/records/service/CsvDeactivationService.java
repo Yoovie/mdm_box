@@ -36,7 +36,7 @@ public class CsvDeactivationService {
     public record CsvDeactivationResponse(String file, int total, int succeeded, int rejected,
                                           int failed, List<CsvDeactivationRowResult> rows) {}
 
-    public record CsvDeactivationRowResult(int row, String source_request_id, String result,
+    public record CsvDeactivationRowResult(int row, String request_id, String result,
                                            String golden_key, Integer version, List<String> errors) {}
 
     private static final String OPERATION = "DEACTIVATE";
@@ -59,9 +59,9 @@ public class CsvDeactivationService {
         this.transactions = new TransactionTemplate(transactionManager);
     }
 
-    public CsvDeactivationResponse importCsv(MultipartFile file, String sourceSystem,
+    public CsvDeactivationResponse importCsv(MultipartFile file, String requestSourceSystem,
                                              String entityCode, String author, String changeReason) {
-        requireText(sourceSystem, "source_system");
+        requireText(requestSourceSystem, "request_source_system");
         requireText(entityCode, "entity_code");
         requireText(author, "author");
         requireText(changeReason, "change_reason");
@@ -83,7 +83,7 @@ public class CsvDeactivationService {
             int rowNumber = 0;
             while ((row = parser.readRow()) != null) {
                 rowNumber++;
-                report.add(importRow(entity, sourceSystem, author, changeReason, filename,
+                report.add(importRow(entity, requestSourceSystem, author, changeReason, filename,
                         rowNumber, header, keyIndex, row));
             }
         } catch (IOException e) {
@@ -96,7 +96,7 @@ public class CsvDeactivationService {
                 rejected, failed, report);
     }
 
-    private CsvDeactivationRowResult importRow(EntityRow entity, String sourceSystem, String author,
+    private CsvDeactivationRowResult importRow(EntityRow entity, String requestSourceSystem, String author,
                                                String changeReason, String filename, int rowNumber,
                                                List<String> header, int keyIndex, List<String> row) {
         String requestId = CsvRequestIds.rowId(filename, rowNumber, header, row);
@@ -107,7 +107,7 @@ public class CsvDeactivationService {
         }
         String goldenKey = row.get(keyIndex).trim();
         try {
-            return transactions.execute(status -> archiveRow(entity, sourceSystem, author,
+            return transactions.execute(status -> archiveRow(entity, requestSourceSystem, author,
                     changeReason, requestId, rowNumber, goldenKey));
         } catch (RuntimeException e) {
             return new CsvDeactivationRowResult(rowNumber, requestId, "ERROR",
@@ -116,11 +116,11 @@ public class CsvDeactivationService {
         }
     }
 
-    private CsvDeactivationRowResult archiveRow(EntityRow entity, String sourceSystem, String author,
+    private CsvDeactivationRowResult archiveRow(EntityRow entity, String requestSourceSystem, String author,
                                                 String changeReason, String requestId, int rowNumber,
                                                 String goldenKey) {
-        requestLog.lock("csv-deactivate", entity.code(), sourceSystem, requestId);
-        CsvRequestLog.Entry logged = requestLog.find(OPERATION, sourceSystem, requestId, entity.code());
+        requestLog.lock("csv-deactivate", entity.code(), requestSourceSystem, requestId);
+        CsvRequestLog.Entry logged = requestLog.find(OPERATION, requestSourceSystem, requestId, entity.code());
         if (logged != null) {
             if ("OK_ARCHIVED".equals(logged.result())) {
                 return new CsvDeactivationRowResult(rowNumber, requestId, "OK_EXISTING",
@@ -130,32 +130,32 @@ public class CsvDeactivationService {
                     logged.goldenKey(), null, logged.errors());
         }
         if (goldenKey.isEmpty()) {
-            return reject(entity, sourceSystem, requestId, rowNumber, goldenKey,
+            return reject(entity, requestSourceSystem, requestId, rowNumber, goldenKey,
                     List.of("колонка " + KEY_COLUMN + " обязательна"));
         }
 
         RecordRow record = records.findByGoldenKeyForUpdate(entity.id(), goldenKey).orElse(null);
         if (record == null) {
-            return reject(entity, sourceSystem, requestId, rowNumber, goldenKey,
+            return reject(entity, requestSourceSystem, requestId, rowNumber, goldenKey,
                     List.of("запись " + goldenKey + " не найдена"));
         }
 
         try {
             var response = deactivations.apply(entity.code(), goldenKey,
-                    new DeactivateRequest(sourceSystem, requestId, author, changeReason));
-            requestLog.log(OPERATION, sourceSystem, requestId, entity.code(), goldenKey,
+                    new DeactivateRequest(requestSourceSystem, requestId, author, changeReason));
+            requestLog.log(OPERATION, requestSourceSystem, requestId, entity.code(), goldenKey,
                     "OK_ARCHIVED", response.version(), null);
             return new CsvDeactivationRowResult(rowNumber, requestId, "OK_ARCHIVED",
                     goldenKey, response.version(), null);
         } catch (ApiException e) {
-            return reject(entity, sourceSystem, requestId, rowNumber, goldenKey,
+            return reject(entity, requestSourceSystem, requestId, rowNumber, goldenKey,
                     List.of(e.getMessage()));
         }
     }
 
-    private CsvDeactivationRowResult reject(EntityRow entity, String sourceSystem, String requestId,
+    private CsvDeactivationRowResult reject(EntityRow entity, String requestSourceSystem, String requestId,
                                             int rowNumber, String goldenKey, List<String> errors) {
-        requestLog.log(OPERATION, sourceSystem, requestId, entity.code(), goldenKey,
+        requestLog.log(OPERATION, requestSourceSystem, requestId, entity.code(), goldenKey,
                 "REJECTED", null, errors);
         return new CsvDeactivationRowResult(rowNumber, requestId, "REJECTED",
                 goldenKey.isEmpty() ? null : goldenKey, null, errors);

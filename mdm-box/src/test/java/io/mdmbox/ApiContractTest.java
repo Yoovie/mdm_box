@@ -4,6 +4,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -24,6 +25,7 @@ import java.util.UUID;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.http.MediaType;
 import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
 import org.springframework.test.web.servlet.MockMvc;
@@ -47,14 +49,18 @@ import io.mdmbox.metamodel.store.MetamodelRepository.AttributeRow;
 import io.mdmbox.metamodel.store.MetamodelRepository.EntityRow;
 import io.mdmbox.records.api.RecordController;
 import io.mdmbox.records.api.RecordExportController;
+import io.mdmbox.records.api.StewardController;
 import io.mdmbox.records.service.AttributeMasker;
 import io.mdmbox.records.service.CreateRequestService;
+import io.mdmbox.records.service.CreateRequestService.CreateRequest;
 import io.mdmbox.records.service.CreateRequestService.CreateResponse;
 import io.mdmbox.records.service.DeactivationService;
 import io.mdmbox.records.service.DeactivationService.DeactivateResponse;
 import io.mdmbox.records.service.RecordExportService;
+import io.mdmbox.records.service.StewardService;
 import io.mdmbox.records.service.UpdateRecordService;
 import io.mdmbox.records.service.UpdateRecordService.UpdateResponse;
+import io.mdmbox.records.store.PendingRequestRepository.PendingRequestRow;
 import io.mdmbox.records.store.RecordRepository;
 
 class ApiContractTest {
@@ -62,11 +68,13 @@ class ApiContractTest {
     private CreateRequestService createRequests;
     private UpdateRecordService updateRecords;
     private DeactivationService deactivations;
+    private StewardService steward;
     private RecordExportService exports;
     private DataQualityService checks;
     private MetamodelRepository metamodelRepository;
     private MetamodelService metamodelService;
     private MockMvc recordsMvc;
+    private MockMvc stewardMvc;
     private MockMvc exportMvc;
     private MockMvc checksMvc;
     private MockMvc metamodelMvc;
@@ -76,6 +84,7 @@ class ApiContractTest {
         createRequests = mock(CreateRequestService.class);
         updateRecords = mock(UpdateRecordService.class);
         deactivations = mock(DeactivationService.class);
+        steward = mock(StewardService.class);
         exports = mock(RecordExportService.class);
         checks = mock(DataQualityService.class);
         metamodelRepository = mock(MetamodelRepository.class);
@@ -87,6 +96,8 @@ class ApiContractTest {
         recordsMvc = MockMvcBuilders.standaloneSetup(new RecordController(
                 createRequests, updateRecords, deactivations, mock(RecordRepository.class),
                 metamodelRepository, new AttributeMasker(mapper), mapper)).setMessageConverters(converter).build();
+        stewardMvc = MockMvcBuilders.standaloneSetup(
+                new StewardController(steward)).setMessageConverters(converter).build();
         metamodelMvc = MockMvcBuilders.standaloneSetup(
                 new MetamodelController(metamodelService, mapper)).setMessageConverters(converter).build();
         exportMvc = MockMvcBuilders.standaloneSetup(
@@ -100,13 +111,78 @@ class ApiContractTest {
         when(createRequests.handle(any())).thenReturn(
                 new CreateResponse("OK_NEW", "LE-000001", null),
                 new CreateResponse("OK_EXISTING", "LE-000001", null),
+                new CreateResponse("PENDING", null, java.util.List.of("передан data steward")),
                 new CreateResponse("REJECTED", null, java.util.List.of("битый ИНН")));
 
         var request = post("/api/records/create-request")
                 .contentType(MediaType.APPLICATION_JSON).content("{}");
         recordsMvc.perform(request).andExpect(status().isCreated());
         recordsMvc.perform(request).andExpect(status().isOk());
+        recordsMvc.perform(request).andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.result").value("PENDING"));
         recordsMvc.perform(request).andExpect(status().isUnprocessableEntity());
+    }
+
+    @Test
+    void createRequestBindsUniformRequestFieldNames() throws Exception {
+        when(createRequests.handle(any())).thenReturn(
+                new CreateResponse("OK_EXISTING", "LE-000001", null));
+
+        recordsMvc.perform(post("/api/records/create-request")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"request_source_system\":\"erp\",\"request_id\":\"req-1\","
+                                + "\"entity_code\":\"legal_entity\",\"attributes\":{}}"))
+                .andExpect(status().isOk());
+
+        ArgumentCaptor<CreateRequest> captor = ArgumentCaptor.forClass(CreateRequest.class);
+        verify(createRequests).handle(captor.capture());
+        org.junit.jupiter.api.Assertions.assertEquals(
+                "erp", captor.getValue().request_source_system());
+        org.junit.jupiter.api.Assertions.assertEquals("req-1", captor.getValue().request_id());
+    }
+
+    @Test
+    void stewardPendingRequestsUseSnakeCaseAndDecisions() throws Exception {
+        OffsetDateTime now = OffsetDateTime.now();
+        UUID id = UUID.randomUUID();
+        PendingRequestRow pending = new PendingRequestRow(id, "erp", "req-1", "legal_entity",
+                "{\"inn\":\"7707083893\"}", "LE-000001", "inn", "pending", null, null,
+                null, null, now, null);
+        when(steward.list("pending", 100)).thenReturn(List.of(pending));
+
+        stewardMvc.perform(get("/api/steward/pending-requests"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].request_source_system").value("erp"))
+                .andExpect(jsonPath("$[0].request_id").value("req-1"))
+                .andExpect(jsonPath("$[0].matched_golden_key").value("LE-000001"))
+                .andExpect(jsonPath("$[0].matched_attribute_code").value("inn"))
+                .andExpect(jsonPath("$[0].attributes").value("{\"inn\":\"7707083893\"}"))
+                .andExpect(jsonPath("$[0].created_at").exists())
+                .andExpect(jsonPath("$[0].sourceRequestId").doesNotExist());
+
+        PendingRequestRow resolved = new PendingRequestRow(id, "erp", "req-1", "legal_entity",
+                "{\"inn\":\"7707083893\"}", "LE-000001", "inn", "resolved", "reactivated",
+                "LE-000001", "steward", "подтверждено", now, now);
+        when(steward.reactivate(id, "steward", "подтверждено")).thenReturn(resolved);
+        stewardMvc.perform(post("/api/steward/pending-requests/" + id + "/reactivate")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"author\":\"steward\",\"reason\":\"подтверждено\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.resolution").value("reactivated"))
+                .andExpect(jsonPath("$.result_golden_key").value("LE-000001"));
+
+        PendingRequestRow replaced = new PendingRequestRow(id, "erp", "req-1", "legal_entity",
+                "{\"inn\":\"7707083893\"}", "LE-000001", "inn", "resolved", "key_replaced",
+                "LE-000002", "steward", "ключ ошибочный", now, now);
+        when(steward.replaceKey(id, "steward", "ключ ошибочный", "7707083894"))
+                .thenReturn(replaced);
+        stewardMvc.perform(post("/api/steward/pending-requests/" + id + "/replace-key")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"author\":\"steward\",\"reason\":\"ключ ошибочный\","
+                                + "\"new_value\":\"7707083894\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.resolution").value("key_replaced"))
+                .andExpect(jsonPath("$.result_golden_key").value("LE-000002"));
     }
 
     @Test

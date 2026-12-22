@@ -25,7 +25,7 @@ import io.mdmbox.records.store.RecordRepository.RecordRow;
 @Service
 public class DeactivationService {
 
-    public record DeactivateRequest(String source_system, String request_id,
+    public record DeactivateRequest(String request_source_system, String request_id,
                                     String author, String change_reason) {}
 
     public record DeactivateResponse(String golden_key, String status, int version) {}
@@ -53,12 +53,12 @@ public class DeactivationService {
      * держит транзакцию строки и сама обрабатывает бизнес-отказы.
      */
     DeactivateResponse apply(String entityCode, String goldenKey, DeactivateRequest request) {
-        String correlationId = request.request_id() == null || request.request_id().isBlank()
-                ? UUID.randomUUID().toString() : request.request_id().trim();
         if (request == null || request.author() == null || request.author().isBlank()
                 || request.change_reason() == null || request.change_reason().isBlank()) {
             throw new ApiException("author и change_reason обязательны");
         }
+        String correlationId = request.request_id() == null || request.request_id().isBlank()
+                ? UUID.randomUUID().toString() : request.request_id().trim();
         EntityRow entity = metamodel.findEntityByCode(entityCode)
                 .orElseThrow(() -> ApiException.notFound("сущность " + entityCode));
         RecordRow record = records.findByGoldenKeyForUpdate(entity.id(), goldenKey)
@@ -77,8 +77,9 @@ public class DeactivationService {
                         "не найдена версия метамодели " + current.entityVersionId()));
 
         records.updateStatus(entity.id(), record.id(), "archived");
+        records.setCurrentRecordActive(entity.id(), record.id(), false);
         outbox.append("Deactivated", entity.code(), goldenKey, entityVersion.version(),
-                request.source_system(), correlationId,
+                request.request_source_system(), correlationId,
                 outbox.snapshot(goldenKey, current.version(), entityVersion.version(), "archived",
                         current.validFrom(), current.validTo(), attributes(current.value(), goldenKey)));
         return new DeactivateResponse(goldenKey, "archived", current.version());

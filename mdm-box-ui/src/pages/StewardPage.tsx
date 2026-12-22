@@ -1,0 +1,118 @@
+import { useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Check, RefreshCw, X } from 'lucide-react'
+import { api } from '@/lib/api'
+import { PageHeader } from '@/components/Layout'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Input, Label, Select } from '@/components/ui/input'
+import { Panel, PanelContent, PanelDescription, PanelHeader, PanelTitle } from '@/components/ui/panel'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Empty, ErrorAlert, Loading, SuccessAlert } from '@/components/ui/alert'
+import { formatDate } from '@/lib/utils'
+import { usePageState } from '@/lib/pageState'
+
+function errorText(error: unknown) { return error instanceof Error ? error.message : 'Неизвестная ошибка' }
+
+export function StewardPage() {
+  const queryClient = useQueryClient()
+  const [statusFilter, setStatusFilter] = usePageState('steward.statusFilter', 'pending')
+  const [author, setAuthor] = usePageState('steward.author', 'steward')
+  const [reason, setReason] = usePageState('steward.reason', '')
+  const [newValues, setNewValues] = useState<Record<string, string>>({})
+  const [error, setError] = usePageState('steward.error', '')
+  const [notice, setNotice] = usePageState('steward.notice', '')
+
+  const list = useQuery({
+    queryKey: ['pending-requests', statusFilter],
+    queryFn: () => api.pendingRequests(statusFilter),
+  })
+
+  const resolve = useMutation({
+    mutationFn: async (input: { id: string; action: 'reactivate' | 'replace' | 'reject' }) => {
+      if (!author.trim() || !reason.trim()) throw new Error('Заполните автора и причину решения')
+      const body = { author: author.trim(), reason: reason.trim() }
+      if (input.action === 'reactivate') return api.reactivatePending(input.id, body)
+      if (input.action === 'reject') return api.rejectPending(input.id, body)
+      const raw = (newValues[input.id] || '').trim()
+      return api.replacePendingKey(input.id, { ...body, new_value: raw === '' ? null : raw })
+    },
+    onSuccess: result => {
+      setNotice(result.resolution === 'reactivated'
+        ? `Запись ${result.matched_golden_key} реактивирована`
+        : result.resolution === 'key_replaced'
+          ? `Ключ архивной записи заменён, создана запись ${result.result_golden_key || ''}`
+          : 'Заявка отклонена')
+      setError('')
+      setReason('')
+      void queryClient.invalidateQueries({ queryKey: ['pending-requests'] })
+      void queryClient.invalidateQueries({ queryKey: ['records'] })
+      void queryClient.invalidateQueries({ queryKey: ['record-current'] })
+      void queryClient.invalidateQueries({ queryKey: ['outbox'] })
+      void queryClient.invalidateQueries({ queryKey: ['entities'] })
+    },
+    onError: err => { setError(errorText(err)); setNotice('') },
+  })
+
+  const rows = list.data ?? []
+  return <><PageHeader title="Стюард" description="Очередь PENDING-заявок create-request по match-ключам архивных записей" />
+    <div className="space-y-5 p-6">
+      {error && <ErrorAlert>{error}</ErrorAlert>}
+      {notice && <SuccessAlert>{notice}</SuccessAlert>}
+      <Panel>
+        <PanelHeader>
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <PanelTitle>Параметры решения</PanelTitle>
+              <PanelDescription>Автор и причина обязательны для реакции на заявку.</PanelDescription>
+            </div>
+            <Button variant="outline" size="sm" onClick={() => void list.refetch()} disabled={list.isFetching}>
+              <RefreshCw className={`h-4 w-4 ${list.isFetching ? 'animate-spin' : ''}`} />Обновить
+            </Button>
+          </div>
+        </PanelHeader>
+        <PanelContent>
+          <div className="grid gap-3 md:grid-cols-[240px_1fr_220px] md:items-end">
+            <div><Label htmlFor="steward-author">Автор</Label><Input id="steward-author" value={author} onChange={e => setAuthor(e.target.value)} /></div>
+            <div><Label htmlFor="steward-reason">Причина</Label><Input id="steward-reason" value={reason} onChange={e => setReason(e.target.value)} placeholder="Например: подтверждено по обращению" /></div>
+            <div><Label htmlFor="steward-status">Статус заявок</Label><Select id="steward-status" value={statusFilter} onChange={e => setStatusFilter(e.target.value)}>
+              <option value="pending">pending</option>
+              <option value="resolved">resolved</option>
+              <option value="rejected">rejected</option>
+            </Select></div>
+          </div>
+        </PanelContent>
+      </Panel>
+
+      <Panel>
+        <PanelHeader><PanelTitle>Заявки</PanelTitle><PanelDescription>Показано: {rows.length}</PanelDescription></PanelHeader>
+        <PanelContent className="p-0">
+          {list.isLoading ? <div className="p-4"><Loading label="Загрузка заявок…" /></div>
+            : list.error ? <div className="p-4"><ErrorAlert>{errorText(list.error)}</ErrorAlert></div>
+              : !rows.length ? <div className="p-4"><Empty>Заявок нет</Empty></div>
+                : <div className="overflow-x-auto"><Table>
+                  <TableHeader><TableRow>
+                    <TableHead>Создана</TableHead><TableHead>Заявка</TableHead><TableHead>Сущность</TableHead>
+                    <TableHead>Match-ключ</TableHead><TableHead>Атрибуты</TableHead><TableHead>Результат</TableHead><TableHead>Действия</TableHead>
+                  </TableRow></TableHeader>
+                  <TableBody>{rows.map(row => <TableRow key={row.id}>
+                    <TableCell className="whitespace-nowrap text-xs">{formatDate(row.created_at)}</TableCell>
+                    <TableCell className="text-xs"><div className="mono">{row.request_source_system}</div><div className="mono text-muted-foreground">{row.request_id}</div></TableCell>
+                    <TableCell className="mono text-xs">{row.entity_code}</TableCell>
+                    <TableCell className="text-xs"><div className="mono font-semibold">{row.matched_golden_key}</div><div className="mono text-muted-foreground">{row.matched_attribute_code}</div></TableCell>
+                    <TableCell><pre className="max-h-32 max-w-72 overflow-auto rounded bg-slate-950 p-2 font-mono text-[10px] text-slate-100">{row.attributes}</pre></TableCell>
+                    <TableCell className="text-xs"><Badge variant={row.status === 'pending' ? 'warning' : row.status === 'resolved' ? 'success' : 'destructive'}>{row.status}</Badge>{row.resolution && <div className="mt-1 text-muted-foreground">{row.resolution}</div>}{row.result_golden_key && <div className="mono mt-1 font-semibold">{row.result_golden_key}</div>}{row.reason && <div className="mt-1 text-muted-foreground">{row.reason}</div>}</TableCell>
+                    <TableCell>{row.status === 'pending' ? <div className="min-w-52 space-y-2">
+                      <Button size="sm" className="w-full" onClick={() => resolve.mutate({ id: row.id, action: 'reactivate' })} disabled={resolve.isPending}><Check className="h-4 w-4" />Реактивировать запись</Button>
+                      <div className="flex gap-1">
+                        <Input value={newValues[row.id] || ''} onChange={e => setNewValues(values => ({ ...values, [row.id]: e.target.value }))} placeholder="Новое значение match-атрибута" className="h-8 text-xs" />
+                        <Button size="sm" variant="outline" onClick={() => resolve.mutate({ id: row.id, action: 'replace' })} disabled={resolve.isPending} title="Заменить значение у архивной записи и создать новую запись">Заменить</Button>
+                      </div>
+                      <Button size="sm" variant="ghost" className="w-full text-red-700" onClick={() => resolve.mutate({ id: row.id, action: 'reject' })} disabled={resolve.isPending}><X className="h-4 w-4" />Отклонить</Button>
+                    </div> : <span className="text-xs text-muted-foreground">Обработана</span>}</TableCell>
+                  </TableRow>)}</TableBody>
+                </Table></div>}
+        </PanelContent>
+      </Panel>
+    </div></>
+}

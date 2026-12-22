@@ -32,10 +32,10 @@ import io.mdmbox.records.service.CreateRequestService.CreateResponse;
 @Service
 public class CsvImportService {
 
-    public record CsvImportResponse(String file, int total, int succeeded, int rejected,
-                                    int failed, List<CsvRowResult> rows) {}
+    public record CsvImportResponse(String file, int total, int succeeded, int pending,
+                                    int rejected, int failed, List<CsvRowResult> rows) {}
 
-    public record CsvRowResult(int row, String source_request_id, String result,
+    public record CsvRowResult(int row, String request_id, String result,
                                String golden_key, List<String> errors) {}
 
     private record CsvRow(int number, String requestId, Map<String, Object> attributes) {}
@@ -56,7 +56,8 @@ public class CsvImportService {
         this.chunkSize = Math.max(1, chunkSize);
     }
 
-    public CsvImportResponse importCsv(MultipartFile file, String sourceSystem, String entityCode) {
+    public CsvImportResponse importCsv(MultipartFile file, String requestSourceSystem,
+                                       String entityCode) {
         EntityRow entity = metamodel.findEntityByCode(entityCode)
                 .orElseThrow(() -> ApiException.notFound("сущность " + entityCode));
         VersionRow published = metamodel.findPublished(entity.id())
@@ -88,40 +89,42 @@ public class CsvImportService {
                 }
                 chunk.add(new CsvRow(rowNumber, requestId, attributesOf(header, values, schema)));
                 if (chunk.size() == chunkSize) {
-                    importChunk(chunk, sourceSystem, entityCode, report);
+                    importChunk(chunk, requestSourceSystem, entityCode, report);
                     chunk.clear();
                 }
             }
             if (!chunk.isEmpty()) {
-                importChunk(chunk, sourceSystem, entityCode, report);
+                importChunk(chunk, requestSourceSystem, entityCode, report);
             }
         } catch (IOException e) {
             throw new ApiException("не удалось прочитать CSV: " + e.getMessage());
         }
 
+        int pending = countResults(report, "PENDING");
         int rejected = countResults(report, "REJECTED");
         int failed = countResults(report, "ERROR");
-        return new CsvImportResponse(filename, report.size(), report.size() - rejected - failed,
-                rejected, failed, report);
+        return new CsvImportResponse(filename, report.size(),
+                report.size() - pending - rejected - failed, pending, rejected, failed, report);
     }
 
-    private void importChunk(List<CsvRow> chunk, String sourceSystem,
+    /**
+     * Каждая строка выполняется в собственной транзакции: ошибка одной строки
+     * не откатывает соседние строки и уже поставленные PENDING-заявки.
+     */
+    private void importChunk(List<CsvRow> chunk, String requestSourceSystem,
                              String entityCode, List<CsvRowResult> report) {
-        try {
-            List<CsvRowResult> results = transactions.execute(status -> {
-                List<CsvRowResult> chunkResults = new ArrayList<>();
-                for (CsvRow row : chunk) {
+        for (CsvRow row : chunk) {
+            try {
+                CsvRowResult result = transactions.execute(status -> {
                     CreateResponse response = createRequests.handle(new CreateRequest(
-                            sourceSystem, row.requestId(), entityCode, row.attributes()));
-                    chunkResults.add(new CsvRowResult(row.number(), row.requestId(), response.result(),
-                            response.golden_key(), response.errors()));
-                }
-                return chunkResults;
-            });
-            report.addAll(results);
-        } catch (RuntimeException e) {
-            for (CsvRow row : chunk) {
-                report.add(errorRow(row.requestId(), row.number(), "чанк откачен: " + e.getMessage()));
+                            requestSourceSystem, row.requestId(), entityCode, row.attributes()));
+                    return new CsvRowResult(row.number(), row.requestId(), response.result(),
+                            response.golden_key(), response.errors());
+                });
+                report.add(result);
+            } catch (RuntimeException e) {
+                report.add(errorRow(row.requestId(), row.number(),
+                        "строка откачена: " + e.getMessage()));
             }
         }
     }

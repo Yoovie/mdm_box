@@ -112,7 +112,7 @@ public class GenerationService {
             String index = objectName(prefix + code + "_" + attr.code());
             currentIndexes.add(index);
             String expr = "(value->>'%s')".formatted(attr.code());
-            jdbc.execute("CREATE %sINDEX IF NOT EXISTS %s ON %s (%s) WHERE status = 'current' AND workflow_status = 'approved'"
+            jdbc.execute("CREATE %sINDEX IF NOT EXISTS %s ON %s (%s) WHERE status = 'current' AND workflow_status = 'approved' AND record_active"
                     .formatted(unique ? "UNIQUE " : "", index, versionTable, expr));
             register(entityId, entityVersionId, "index", index);
         }

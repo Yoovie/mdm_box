@@ -8,6 +8,7 @@ import { OutboxPage } from '@/pages/OutboxPage'
 import { ExportPage } from '@/pages/ExportPage'
 import { ChecksPage } from '@/pages/ChecksPage'
 import { TypesPage } from '@/pages/TypesPage'
+import { StewardPage } from '@/pages/StewardPage'
 
 export default function App() {
   return <BrowserRouter><Routes><Route element={<Layout />}>
@@ -20,6 +21,7 @@ export default function App() {
     <Route path="/export" element={<ExportPage />} />
     <Route path="/outbox" element={<OutboxPage />} />
     <Route path="/checks" element={<ChecksPage />} />
+    <Route path="/steward" element={<StewardPage />} />
     <Route path="/types" element={<TypesPage />} />
     <Route path="*" element={<Navigate to="/metamodel" replace />} />
   </Route></Routes></BrowserRouter>

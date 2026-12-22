@@ -85,6 +85,7 @@ public class RecordController {
         CreateResponse response = createRequests.handle(request);
         HttpStatus status = switch (response.result()) {
             case "OK_NEW" -> HttpStatus.CREATED;
+            case "PENDING" -> HttpStatus.ACCEPTED;
             case "REJECTED" -> HttpStatus.UNPROCESSABLE_ENTITY;
             default -> HttpStatus.OK;
         };

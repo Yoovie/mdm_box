@@ -289,7 +289,7 @@ test('полный сценарий MDM на живом бэкенде', async (
   await page.getByRole('link', { name: 'Импорт', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Импорт CSV', exact: true })).toBeVisible()
   await page.getByLabel('Сущность', { exact: true }).selectOption(entityCode)
-  await page.getByLabel('Source system', { exact: true }).fill('e2e-csv')
+  await page.getByLabel('Request source system', { exact: true }).fill('e2e-csv')
   await page.getByLabel('CSV-файл').setInputFiles({
     name: 'vendors.csv',
     mimeType: 'text/csv',
@@ -378,7 +378,7 @@ test('keyset-список, фильтр и история одним запро�
     const inn = String(1000000000 + index)
     response = await page.request.post(`${backend}/api/records/create-request`, {
       data: {
-        source_system: 'e2e-list', source_request_id: `list-${runId}-${index}`,
+        request_source_system: 'e2e-list', request_id: `list-${runId}-${index}`,
         entity_code: entityCode, attributes: { inn, name_full: `Организация ${index}` },
       },
     })
@@ -387,7 +387,7 @@ test('keyset-список, фильтр и история одним запро�
   }
   response = await page.request.put(`${backend}/api/records/${entityCode}/${firstGoldenKey}`, {
     data: {
-      expected_version: 1, source_system: 'e2e-list',
+      expected_version: 1, request_source_system: 'e2e-list',
       author: 'editor', change_reason: 'Текущая версия',
       attributes: { inn: '1000000000', name_full: 'Текущее наименование' },
     },
@@ -395,7 +395,7 @@ test('keyset-список, фильтр и история одним запро�
   expect(response.status()).toBe(200)
   response = await page.request.put(`${backend}/api/records/${entityCode}/${firstGoldenKey}`, {
     data: {
-      expected_version: 2, source_system: 'e2e-list',
+      expected_version: 2, request_source_system: 'e2e-list',
       author: 'planner', change_reason: 'Будущая версия',
       valid_from: new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString(),
       attributes: { inn: '1000000000', name_full: 'Будущее наименование' },
@@ -467,7 +467,7 @@ test('навигация, заглушки и типы данных на жив�
   await page.goto('/metamodel')
   const links = page.getByRole('navigation', { name: 'Основная навигация' }).getByRole('link')
   await expect(links).toHaveText([
-    'Метамодель', 'Записи', 'Запросы', 'Импорт', 'Экспорт', 'События', 'Проверки', 'Типы данных',
+    'Метамодель', 'Записи', 'Запросы', 'Импорт', 'Экспорт', 'События', 'Проверки', 'Стюард', 'Типы данных',
   ])
 
   await page.getByRole('link', { name: 'Экспорт', exact: true }).click()

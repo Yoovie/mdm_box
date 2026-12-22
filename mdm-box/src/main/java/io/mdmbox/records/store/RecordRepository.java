@@ -42,7 +42,7 @@ public class RecordRepository {
                                 String recordStatus, String validFrom, String validTo,
                                 String sourceSystem, String correlationId) {}
 
-    public record KeyHolder(String goldenKey, int version, boolean current) {}
+    public record KeyHolder(String goldenKey, int version, boolean current, String recordStatus) {}
 
     private static final RowMapper<RecordRow> RECORD_MAPPER = (rs, n) -> new RecordRow(
             rs.getLong("id"), rs.getLong("entity_id"), rs.getString("golden_key"),
@@ -77,19 +77,36 @@ public class RecordRepository {
     public long insertVersion(long entityId, long recordId, long entityVersionId,
                               int version, String valueJson, String author, String changeReason,
                               String validFrom, String sourceSystem, String correlationId,
-                              String workflowStatus, String status) {
+                              String workflowStatus, String status, boolean recordActive) {
         Long id = jdbc.queryForObject(
                 """
                 INSERT INTO record_version (entity_id, record_id, entity_version_id,
                                             version, value, author, change_reason, valid_from,
-                                            source_system, correlation_id, workflow_status, status)
-                VALUES (?, ?, ?, ?, ?::jsonb, ?, ?, COALESCE(?::timestamptz, now()), ?, ?, ?, ?)
+                                            source_system, correlation_id, workflow_status, status,
+                                            record_active)
+                VALUES (?, ?, ?, ?, ?::jsonb, ?, ?, COALESCE(?::timestamptz, now()), ?, ?, ?, ?, ?)
                 RETURNING id
                 """,
                 Long.class, entityId, recordId, entityVersionId, version, valueJson,
                 author, changeReason, validFrom, sourceSystem, correlationId,
-                workflowStatus, status);
+                workflowStatus, status, recordActive);
         return id;
+    }
+
+    public void setRecordActive(long entityId, long versionId, boolean active) {
+        jdbc.update(
+                "UPDATE record_version SET record_active = ? WHERE id = ? AND entity_id = ?",
+                active, versionId, entityId);
+    }
+
+    public void setCurrentRecordActive(long entityId, long recordId, boolean active) {
+        jdbc.update(
+                """
+                UPDATE record_version
+                SET record_active = ?
+                WHERE entity_id = ? AND record_id = ? AND status = 'current'
+                """,
+                active, entityId, recordId);
     }
 
     public void updateCurrentVersion(long entityId, long recordId, long versionId) {
@@ -367,7 +384,7 @@ public class RecordRepository {
         String code = jsonAttribute(attributeCode);
         return jdbc.query(
                 """
-                SELECT r.golden_key, rv.version, rv.status
+                SELECT r.golden_key, r.status AS record_status, rv.version, rv.status
                 FROM record r
                 JOIN record_version current
                   ON current.id = r.current_version_id AND current.entity_id = r.entity_id
@@ -383,7 +400,29 @@ public class RecordRepository {
                 ORDER BY (rv.status = 'current') DESC, rv.version DESC
                 """.formatted(code),
                 (rs, n) -> new KeyHolder(rs.getString("golden_key"), rs.getInt("version"),
-                        "current".equals(rs.getString("status"))),
+                        "current".equals(rs.getString("status")), rs.getString("record_status")),
+                entityId, value);
+    }
+
+    /** Текущий держатель match-ключа среди архивных записей для очереди PENDING. */
+    public List<KeyHolder> findArchivedKeyHolders(long entityId, String attributeCode, String value) {
+        String code = jsonAttribute(attributeCode);
+        return jdbc.query(
+                """
+                SELECT r.golden_key, r.status AS record_status, rv.version, rv.status
+                FROM record r
+                JOIN record_version rv
+                  ON rv.id = r.current_version_id AND rv.entity_id = r.entity_id
+                WHERE r.entity_id = ?
+                  AND r.status = 'archived'
+                  AND rv.workflow_status = 'approved'
+                  AND rv.cancelled_at IS NULL
+                  AND rv.status = 'current'
+                  AND rv.value->>'%s' = ?
+                ORDER BY rv.version DESC
+                """.formatted(code),
+                (rs, n) -> new KeyHolder(rs.getString("golden_key"), rs.getInt("version"),
+                        true, rs.getString("record_status")),
                 entityId, value);
     }
 

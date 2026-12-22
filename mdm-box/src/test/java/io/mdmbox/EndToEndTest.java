@@ -64,8 +64,10 @@ import io.mdmbox.records.service.DeactivationService;
 import io.mdmbox.records.service.RecordActivationService;
 import io.mdmbox.records.service.CreateRequestService.CreateRequest;
 import io.mdmbox.records.service.RecordValidator;
+import io.mdmbox.records.service.StewardService;
 import io.mdmbox.records.service.UpdateRecordService;
 import io.mdmbox.records.service.UpdateRecordService.UpdateRequest;
+import io.mdmbox.records.store.PendingRequestRepository;
 import io.mdmbox.records.store.RecordRepository;
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
 
@@ -87,6 +89,8 @@ class EndToEndTest {
     private UpdateRecordService updateRecordService;
     private DeactivationService deactivationService;
     private RecordActivationService activationService;
+    private StewardService stewardService;
+    private PendingRequestRepository pendingRequests;
     private RecordValidator validator;
     private OutboxController outboxController;
     private RecordController recordController;
@@ -124,6 +128,9 @@ class EndToEndTest {
         csvUpdateService = new CsvUpdateService(mapper, jdbc, metamodelRepo, records,
                 updateRecordService, transactions.getTransactionManager());
         deactivationService = new DeactivationService(mapper, metamodelRepo, records, outbox);
+        pendingRequests = new PendingRequestRepository(jdbc);
+        stewardService = new StewardService(mapper, metamodelRepo, records, outbox, validator,
+                createRequestService, pendingRequests);
         csvDeactivationService = new CsvDeactivationService(mapper, jdbc, metamodelRepo, records,
                 deactivationService, transactions.getTransactionManager());
         recordExportService = new RecordExportService(mapper, metamodelRepo, records,
@@ -1200,9 +1207,10 @@ class EndToEndTest {
         assertEquals("OK_NEW", report.rows().get(0).result());
         assertEquals("OK_EXISTING", report.rows().get(1).result());
         assertEquals("REJECTED", report.rows().get(2).result());
-        assertTrue(report.rows().get(0).source_request_id().matches("catalog\\.csv:1:[0-9a-f]{16}"));
-        assertTrue(report.rows().get(1).source_request_id().matches("catalog\\.csv:2:[0-9a-f]{16}"));
-        assertTrue(report.rows().get(2).source_request_id().matches("catalog\\.csv:3:[0-9a-f]{16}"));
+        assertTrue(report.rows().get(0).request_id().matches("catalog\\.csv:1:[0-9a-f]{16}"));
+        assertTrue(report.rows().get(1).request_id().matches("catalog\\.csv:2:[0-9a-f]{16}"));
+        assertTrue(report.rows().get(2).request_id().matches("catalog\\.csv:3:[0-9a-f]{16}"));
+        assertEquals(0, report.pending());
         assertEquals(report.rows().get(0).golden_key(), report.rows().get(1).golden_key());
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM record", Integer.class));
         assertEquals(3, jdbc.queryForObject("SELECT COUNT(*) FROM create_request_log", Integer.class));
@@ -1233,6 +1241,94 @@ class EndToEndTest {
         assertEquals("OK_NEW", fixed.rows().get(2).result());
         assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM record", Integer.class));
         assertEquals(4, jdbc.queryForObject("SELECT COUNT(*) FROM create_request_log", Integer.class));
+    }
+
+    @Test
+    void csvImportCountsPendingRowsWithoutBlockingOthers() {
+        createRequestService.handle(new CreateRequest(
+                "erp", "csv-pending-seed", "legal_entity",
+                Map.of("inn", "7707083893", "name_full", "ООО Ромашка")));
+        transactions.executeWithoutResult(status -> deactivationService.handle(
+                "legal_entity", "LE-000001",
+                new DeactivationService.DeactivateRequest("erp", "csv-pending-deactivate",
+                        "steward", "дубль контрагента")));
+
+        String csv = """
+                inn,name_full
+                7707083894,Новая организация
+                7707083893,Архивная организация
+                """;
+        MockMultipartFile file = new MockMultipartFile(
+                "file", "pending.csv", "text/csv", csv.getBytes(StandardCharsets.UTF_8));
+
+        var report = csvImportService.importCsv(file, "erp", "legal_entity");
+        assertEquals(2, report.total());
+        assertEquals(1, report.succeeded());
+        assertEquals(1, report.pending());
+        assertEquals(0, report.rejected());
+        assertEquals(0, report.failed());
+        assertEquals("OK_NEW", report.rows().get(0).result());
+        assertEquals("PENDING", report.rows().get(1).result());
+        assertTrue(report.rows().get(1).errors().get(0).contains("архивной записи LE-000001"));
+        assertTrue(records.findByGoldenKey(1L, "LE-000002").isPresent());
+        assertEquals(1, pendingRequests.list("pending", 100).size());
+
+        var repeated = csvImportService.importCsv(file, "erp", "legal_entity");
+        assertEquals(1, repeated.succeeded());
+        assertEquals(1, repeated.pending());
+        assertEquals(1, pendingRequests.list("pending", 100).size());
+
+        transactions.executeWithoutResult(status -> stewardService.reactivate(
+                pendingRequests.list("pending", 100).get(0).id(),
+                "steward", "подтверждено обращение"));
+        var afterDecision = csvImportService.importCsv(file, "erp", "legal_entity");
+        assertEquals(2, afterDecision.succeeded());
+        assertEquals(0, afterDecision.pending());
+        assertEquals("OK_EXISTING", afterDecision.rows().get(1).result());
+    }
+
+    @Test
+    void csvImportIsolatesRowFailureWithinChunk() {
+        long entityId = metamodelService.createEntity(
+                "batch_unique", "Пакетная уникальность", "flat", "BU");
+        metamodelService.addAttribute("batch_unique", new AttributeSpec(
+                "code", "Код", "string", true, false, true, false, false,
+                null, null, null, null, null));
+        metamodelService.publish("batch_unique");
+        createRequestService.handle(new CreateRequest(
+                "erp", "batch-seed", "batch_unique", Map.of("code", "X")));
+
+        String csv = """
+                code
+                Y
+                X
+                Z
+                """;
+        MockMultipartFile file = new MockMultipartFile(
+                "file", "batch.csv", "text/csv", csv.getBytes(StandardCharsets.UTF_8));
+
+        var report = csvImportService.importCsv(file, "erp", "batch_unique");
+        assertEquals(3, report.total());
+        assertEquals(2, report.succeeded());
+        assertEquals(0, report.pending());
+        assertEquals(0, report.rejected());
+        assertEquals(1, report.failed());
+        assertEquals("OK_NEW", report.rows().get(0).result());
+        assertEquals("ERROR", report.rows().get(1).result());
+        assertTrue(report.rows().get(1).errors().get(0).contains("строка откачена"));
+        assertEquals("OK_NEW", report.rows().get(2).result());
+        assertEquals(List.of("X", "Y", "Z"), jdbc.queryForList(
+                """
+                SELECT current.value->>'code'
+                FROM record r
+                JOIN record_version current
+                  ON current.id = r.current_version_id AND current.entity_id = r.entity_id
+                WHERE r.entity_id = ?
+                ORDER BY r.id
+                """,
+                String.class, entityId));
+        assertEquals(3, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM record WHERE entity_id = ?", Integer.class, entityId));
     }
 
     @Test
@@ -1707,6 +1803,137 @@ class EndToEndTest {
                                 Map.of("inn", reservedInn, "name_full", "АО Северный ветер")))));
         assertTrue(updateConflict.getMessage().contains("«ИНН» (inn)"));
         assertTrue(updateConflict.getMessage().contains("зарезервировано записью LE-000001"));
+    }
+
+    @Test
+    void archivedMatchKeyGoesToPendingAndStewardReactivates() {
+        createRequestService.handle(new CreateRequest(
+                "erp", "arch-1", "legal_entity",
+                Map.of("inn", "7707083893", "name_full", "ООО Ромашка")));
+        transactions.executeWithoutResult(status -> deactivationService.handle(
+                "legal_entity", "LE-000001",
+                new DeactivationService.DeactivateRequest("erp", "arch-deactivate",
+                        "steward", "дубль контрагента")));
+
+        CreateRequest pendingRequest = new CreateRequest(
+                "erp", "arch-2", "legal_entity",
+                Map.of("inn", "7707083893", "name_full", "ООО Ромашка Новая"));
+        var pending = createRequestService.handle(pendingRequest);
+        assertEquals("PENDING", pending.result());
+        assertNull(pending.golden_key());
+        assertTrue(pending.errors().get(0).contains("архивной записи LE-000001"));
+        assertEquals(1, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM record WHERE entity_id = 1", Integer.class));
+        assertEquals("PENDING", jdbc.queryForObject(
+                "SELECT result FROM create_request_log WHERE request_id = 'arch-2'",
+                String.class));
+
+        var queued = pendingRequests.list("pending", 100);
+        assertEquals(1, queued.size());
+        assertEquals("LE-000001", queued.get(0).matchedGoldenKey());
+        assertEquals("inn", queued.get(0).matchedAttributeCode());
+        assertEquals("PENDING", createRequestService.handle(pendingRequest).result());
+        assertEquals(1, pendingRequests.list("pending", 100).size());
+
+        var resolved = transactions.execute(status -> stewardService.reactivate(
+                queued.get(0).id(), "steward", "подтверждено обращение"));
+        assertEquals("resolved", resolved.status());
+        assertEquals("reactivated", resolved.resolution());
+        assertEquals("LE-000001", jdbc.queryForObject(
+                "SELECT matched_golden_key FROM create_pending_request WHERE id = ?",
+                String.class, queued.get(0).id()));
+        assertEquals("OK_EXISTING", jdbc.queryForObject(
+                "SELECT result FROM create_request_log WHERE request_id = 'arch-2'",
+                String.class));
+        assertEquals("LE-000001", jdbc.queryForObject(
+                "SELECT golden_key FROM create_request_log WHERE request_id = 'arch-2'",
+                String.class));
+        assertEquals("active", records.findByGoldenKey(1L, "LE-000001").orElseThrow().status());
+        assertTrue(jdbc.queryForObject(
+                "SELECT record_active FROM record_version WHERE entity_id = 1 AND version = 1",
+                Boolean.class));
+        assertEquals(1, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM outbox_event WHERE event_type = 'Reactivated'", Integer.class));
+
+        var retry = createRequestService.handle(pendingRequest);
+        assertEquals("OK_EXISTING", retry.result());
+        assertEquals("LE-000001", retry.golden_key());
+    }
+
+    @Test
+    void stewardReplacesArchivedMatchKeyAndCreatesNewRecord() throws Exception {
+        createRequestService.handle(new CreateRequest(
+                "erp", "replace-1", "legal_entity",
+                Map.of("inn", "7707083893", "name_full", "ООО Ромашка")));
+        transactions.executeWithoutResult(status -> deactivationService.handle(
+                "legal_entity", "LE-000001",
+                new DeactivationService.DeactivateRequest("erp", "replace-deactivate",
+                        "steward", "дубль контрагента")));
+        CreateRequest replacementRequest = new CreateRequest(
+                "erp", "replace-2", "legal_entity",
+                Map.of("inn", "7707083893", "name_full", "ООО Ромашка Новая"));
+        assertEquals("PENDING", createRequestService.handle(replacementRequest).result());
+
+        var queued = pendingRequests.list("pending", 100).get(0);
+        var resolved = transactions.execute(status -> stewardService.replaceKey(
+                queued.id(), "steward", "ключ принадлежал ошибочно", "7707083894"));
+        assertEquals("resolved", resolved.status());
+        assertEquals("key_replaced", resolved.resolution());
+        assertEquals("LE-000002", resolved.resultGoldenKey());
+
+        var archivedRecord = records.findByGoldenKey(1L, "LE-000001").orElseThrow();
+        assertEquals("archived", archivedRecord.status());
+        var archivedCurrent = records.findCurrentVersion(archivedRecord).orElseThrow();
+        assertEquals(2, archivedCurrent.version());
+        assertEquals("7707083894", mapper.readTree(archivedCurrent.value()).get("inn").asText());
+        assertEquals("expired", records.findVersion(1L, archivedRecord.id(), 1).orElseThrow().status());
+
+        var createdRecord = records.findByGoldenKey(1L, "LE-000002").orElseThrow();
+        assertEquals("active", createdRecord.status());
+        assertEquals("7707083893", mapper.readTree(
+                records.findCurrentVersion(createdRecord).orElseThrow().value()).get("inn").asText());
+        assertEquals("OK_NEW", jdbc.queryForObject(
+                "SELECT result FROM create_request_log WHERE request_id = 'replace-2'",
+                String.class));
+        assertEquals("LE-000002", jdbc.queryForObject(
+                "SELECT golden_key FROM create_request_log WHERE request_id = 'replace-2'",
+                String.class));
+        assertEquals(1, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM outbox_event WHERE event_type = 'Updated'", Integer.class));
+
+        var retry = createRequestService.handle(replacementRequest);
+        assertEquals("OK_NEW", retry.result());
+        assertEquals("LE-000002", retry.golden_key());
+    }
+
+    @Test
+    void uniquePerEntityKeysOnlyConflictWithActiveRecords() {
+        long entityId = metamodelService.createEntity(
+                "unique_entity", "Уникальные записи", "flat", "UE");
+        metamodelService.addAttribute("unique_entity", new AttributeSpec(
+                "code", "Код", "string", true, false, true, false, false,
+                null, null, null, null, null));
+        metamodelService.publish("unique_entity");
+
+        var first = createRequestService.handle(new CreateRequest(
+                "erp", "uniq-1", "unique_entity", Map.of("code", "X")));
+        assertEquals("OK_NEW", first.result());
+        assertEquals("UE-000001", first.golden_key());
+        transactions.executeWithoutResult(status -> deactivationService.handle(
+                "unique_entity", "UE-000001",
+                new DeactivationService.DeactivateRequest("erp", "uniq-deactivate",
+                        "steward", "архив")));
+
+        var second = createRequestService.handle(new CreateRequest(
+                "erp", "uniq-2", "unique_entity", Map.of("code", "X")));
+        assertEquals("OK_NEW", second.result());
+        assertEquals("UE-000002", second.golden_key());
+        var conflict = assertThrows(ApiException.Conflict.class, () ->
+                createRequestService.handle(new CreateRequest(
+                        "erp", "uniq-3", "unique_entity", Map.of("code", "X"))));
+        assertTrue(conflict.getMessage().contains("уже используется записью UE-000002"));
+        assertEquals("archived", records.findByGoldenKey(entityId, "UE-000001").orElseThrow().status());
+        assertEquals("active", records.findByGoldenKey(entityId, "UE-000002").orElseThrow().status());
     }
 
     @Test

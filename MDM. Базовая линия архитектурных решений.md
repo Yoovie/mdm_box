@@ -33,7 +33,7 @@
 
 ## ADR-005. Рождение записей — только create-request (search-before-create)
 
-**Решение.** Создание записи во всех контурах происходит через единый контракт: система шлёт create-request с атрибутами и source_request_id; MDM отвечает OK_NEW / OK_EXISTING / PENDING / REJECTED. Идемпотентность по source_request_id. Legacy-записи онбордятся тем же контрактом (adoption-реплей, включая пакетный режим); ответ на реквест = write-back golden-ключа в систему. Отдельного процесса «первичной загрузки» нет.
+**Решение.** Создание записи во всех контурах происходит через единый контракт: система шлёт create-request с атрибутами и request_id (ранее source_request_id; имена полей уточнены в ADR-033); MDM отвечает OK_NEW / OK_EXISTING / PENDING / REJECTED. Идемпотентность по request_id. Legacy-записи онбордятся тем же контрактом (adoption-реплей, включая пакетный режим); ответ на реквест = write-back golden-ключа в систему. Отдельного процесса «первичной загрузки» нет.
 
 **Следствия.** Матчинг настраивается до реплея (профилирование, калибровка порогов). Спорные пары — в очередь стюарда. Реплей активный и полный (не lazy), иначе DWH получит факты без golden-ключей. Записи в обход create-request ловятся реконсиляцией.
 
@@ -179,13 +179,45 @@ UI использует `PATCH` и отправляет только diff отн
 
 `record.status` остаётся статусом записи (`active | archived | merged_away`) и не подменяется статусом версии. Инварианты: `new` только с `draft/on_approval`; `planned/current/expired` только с `approved` и без `cancelled_at`; `cancelled` только с заполненным `cancelled_at`. Переходы: создание/немедленное обновление → `current`; будущее обновление → `planned`; активация `planned → current`, прежняя `current → expired`; отмена `planned → cancelled`; отклонение `rejected` → `cancelled`.
 
-Технический признак `is_current` заменяется значением `status = 'current'`; генерируемые expression-индексы используют предикат `status = 'current' AND workflow_status = 'approved'`. Миграция V12 пересчитывает `status` для существующих версий и перестраивает индексы.
+Технический признак `is_current` заменяется значением `status = 'current'`; генерируемые expression-индексы используют предикат `status = 'current' AND workflow_status = 'approved'`. Миграция V12 пересчитывает `status` для существующих версий и перестраивает индексы. Активная уникальность и дополнительный технический признак `record_active` уточнены в ADR-032.
+
+## ADR-032. Активная уникальность и PENDING-заявки для match-ключей архивных записей (принято)
+
+**Решение.**
+
+1. **Уникальность `unique_per_entity` действует только на активные записи.** Архивные (`record.status = 'archived'`) и поглощённые (`merged_away`) записи не занимают unique-значение: новая активная запись может получить то же значение, а при реактивации архивной записи проверяется конфликт с активными держателями (409). Match-ключ архивной записи при этом не считается свободным — он уходит на решение data steward (см. п. 2).
+2. **Match-ключ архивной записи → PENDING.** Если create-request содержит match-ключ, совпадающий с текущей версией архивной записи, запись не создаётся и не возвращается `OK_EXISTING`/409: создаётся заявка в очереди `create_pending_request`, а `create_request_log` сохраняет `result = PENDING` (идемпотентность по `(request_source_system, request_id, entity_code)`, имена уточнены в ADR-033). HTTP-ответ — `202 Accepted` с `result = PENDING`, `golden_key = null` и пояснением в `errors`. Повтор запроса возвращает сохранённый PENDING без дубля заявки.
+3. **Решения data steward** доступны через `/api/steward/pending-requests` (`author` и `reason` обязательны):
+   - `GET` — список заявок с фильтром `status` (`pending | resolved | rejected`, по умолчанию `pending`) и лимитом 1–200;
+   - `POST /{id}/reactivate` — вернуть архивную запись в `active` (событие `Reactivated`, полный снапшот), заявка получает `resolution = reactivated`, исходный create-request-log — `OK_EXISTING` с golden key записи;
+   - `POST /{id}/replace-key` — заменить match-атрибут архивной записи новым значением, создав новую версию записи (старая `current → expired`, событие `Updated`, запись остаётся `archived`), затем выполнить исходный create-request как новую активную запись (событие `Created`); заявка получает `resolution = key_replaced` и `result_golden_key`, лог — `OK_NEW`/`OK_EXISTING`;
+   - `POST /{id}/reject` — отклонить заявку (`rejected`, исходный лог — `REJECTED` с причиной).
+   Заявка обрабатывается один раз: повторное решение даёт 409. Постановка в очередь и решение выполняются в одной транзакции с изменением записи, логом и outbox.
+4. **Технический признак `record_active`.** Частичный expression-индекс по `record_version` не может читать `record.status`, поэтому в `record_version` хранится синхронизированный признак активности записи. Сгенерированные индексы строятся с предикатом `status = 'current' AND workflow_status = 'approved' AND record_active`; при деактивации/реактивации текущей версии он обновляется в той же транзакции. Миграция V13 добавляет `record_active`, заполняет его по `record.status`, создаёт `create_pending_request` и перестраивает существующие expression-индексы.
+
+**Следствия для клиентов.** `unique_per_entity` без `match_key` у архивной записи не блокирует создание новой записи (значение считается свободным для активной уникальности). Очередь PENDING и UI стюарда — часть MVP-контура; полноценный workflow согласования версий и роли по-прежнему отложены (ADR-028/ADR-031).
+
+## ADR-033. Единые имена полей запроса: request_source_system и request_id (принято)
+
+**Решение.** Во всех request-контрактах, журналах запросов, очереди PENDING, CSV-импорте и UI используются только имена `request_source_system` и `request_id`:
+
+- `POST /api/records/create-request`: `{request_source_system, request_id, entity_code, attributes}`;
+- update/deactivate: `request_source_system` вместо `source_system`, `request_id` без переименования;
+- CSV multipart-параметры: `request_source_system`; поле строки отчёта — `request_id`;
+- `/api/steward/pending-requests`: `request_source_system`, `request_id`;
+- колонки `create_request_log`, `create_pending_request`, `record_change_request_log` переименованы forward-only миграцией V14; старые миграции не редактируются, данные и уникальные ограничения сохраняются.
+
+Имена `source_system` в конверте `outbox_event` (ADR-007), а также `record_version.source_system` и `record_version_archive.source_system` не меняются: это происхождение события/версии, а не поле запроса. Алиасы и фронтенд-переходники не поддерживаются — API и UI используют новые имена напрямую.
+
+## ADR-034. CSV-импорт: независимость строк и учёт PENDING (принято)
+
+**Решение.** В CSV-импорте через create-request каждая строка выполняется в собственной транзакции. Ошибка строки (например, 409 по активному ключу) откатывает только её и возвращает строке `ERROR`; соседние строки и уже поставленные `PENDING`-заявки не откатываются, обработка файла продолжается. `CsvImportResponse` содержит отдельные счётчики `total`, `succeeded`, `pending`, `rejected`, `failed`; `PENDING` не входит в `succeeded`. Строка `PENDING` остаётся в отчёте с результатом `PENDING` и пояснением о передаче data steward; после решения стюарда повторная загрузка того же файла (тот же `request_id` строки) возвращает обновлённый итог без создания дубля.
 
 ## Скоуп MVP (итерация 1)
 
 1. Метамодель: создание справочника и атрибутов через API; генерация индексов и view из метамодели.
 2. Записи: CRUD + версии + статусная модель; публикация только утверждённых.
-3. Create-request (OK_NEW / OK_EXISTING / PENDING / REJECTED), идемпотентность по source_request_id.
+3. Create-request (OK_NEW / OK_EXISTING / PENDING / REJECTED), идемпотентность по request_id.
 4. Чтение эталонных данных: REST с фильтрами и пагинацией.
 5. Outbox: события Created/Updated по конверту ADR-007 (Merged — в итерации 2, но событие заложено в контракт).
 6. Импорт CSV (пакетный adoption-режим create-request).

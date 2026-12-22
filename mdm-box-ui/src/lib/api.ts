@@ -148,13 +148,29 @@ export interface RecordVersionData {
   attributes: Record<string, unknown>
 }
 export interface CreateResult {
-  result: 'OK_NEW' | 'OK_EXISTING' | 'REJECTED'
+  result: 'OK_NEW' | 'OK_EXISTING' | 'PENDING' | 'REJECTED'
   golden_key: string | null
   errors: string[] | null
 }
 export interface UpdateResult { golden_key: string; version: number; entity_version: number }
+export interface PendingRequest {
+  id: string
+  request_source_system: string
+  request_id: string
+  entity_code: string
+  attributes: string
+  matched_golden_key: string
+  matched_attribute_code: string
+  status: 'pending' | 'resolved' | 'rejected'
+  resolution: string | null
+  result_golden_key: string | null
+  author: string | null
+  reason: string | null
+  created_at: string
+  resolved_at: string | null
+}
 export interface DeactivateInput {
-  source_system: string
+  request_source_system: string
   request_id?: string
   author: string
   change_reason: string
@@ -162,8 +178,8 @@ export interface DeactivateInput {
 export interface DeactivateResult { golden_key: string; status: string; version: number }
 export interface CsvRow {
   row: number
-  source_request_id: string
-  result: 'OK_NEW' | 'OK_UPDATED' | 'OK_ARCHIVED' | 'OK_EXISTING' | 'REJECTED' | 'ERROR'
+  request_id: string
+  result: 'OK_NEW' | 'OK_UPDATED' | 'OK_ARCHIVED' | 'OK_EXISTING' | 'PENDING' | 'REJECTED' | 'ERROR'
   golden_key: string | null
   version?: number | null
   errors: string[] | null
@@ -172,6 +188,7 @@ export interface CsvReport {
   file: string
   total: number
   succeeded: number
+  pending: number
   rejected: number
   failed: number
   rows: CsvRow[]
@@ -256,7 +273,7 @@ export interface AttributeInput {
 }
 export interface UpdateInput {
   expected_version: number
-  source_system: string
+  request_source_system: string
   request_id?: string
   author: string
   change_reason: string
@@ -320,8 +337,16 @@ export const api = {
     `/api/records/${encodeURIComponent(entity)}/${encodeURIComponent(key)}${asOf ? `?asOf=${encodeURIComponent(asOf)}` : ''}`),
   recordVersions: (entity: string, key: string) => request<RecordVersionData[]>(
     `/api/records/${encodeURIComponent(entity)}/${encodeURIComponent(key)}/versions`),
-  createRequest: (body: { source_system: string; source_request_id: string; entity_code: string; attributes: Record<string, unknown> }) =>
+  createRequest: (body: { request_source_system: string; request_id: string; entity_code: string; attributes: Record<string, unknown> }) =>
     request<CreateResult>('/api/records/create-request', json('POST', body), [422]),
+  pendingRequests: (status = 'pending') =>
+    request<PendingRequest[]>(`/api/steward/pending-requests?status=${encodeURIComponent(status)}`),
+  reactivatePending: (id: string, body: { author: string; reason: string }) =>
+    request<PendingRequest>(`/api/steward/pending-requests/${encodeURIComponent(id)}/reactivate`, json('POST', body)),
+  replacePendingKey: (id: string, body: { author: string; reason: string; new_value: unknown }) =>
+    request<PendingRequest>(`/api/steward/pending-requests/${encodeURIComponent(id)}/replace-key`, json('POST', body)),
+  rejectPending: (id: string, body: { author: string; reason: string }) =>
+    request<PendingRequest>(`/api/steward/pending-requests/${encodeURIComponent(id)}/reject`, json('POST', body)),
   updateRecord: (entity: string, key: string, body: UpdateInput) =>
     request<UpdateResult>(`/api/records/${encodeURIComponent(entity)}/${encodeURIComponent(key)}`, json('PUT', body)),
   patchRecord: (entity: string, key: string, body: UpdateInput) =>
@@ -330,26 +355,26 @@ export const api = {
     request<DeactivateResult>(`/api/records/${encodeURIComponent(entity)}/${encodeURIComponent(key)}/deactivate`, json('POST', body)),
   cancelVersion: (entity: string, key: string, version: number) => request<void>(
     `/api/records/${encodeURIComponent(entity)}/${encodeURIComponent(key)}/versions/${version}`, { method: 'DELETE' }),
-  importCsv: (file: File, sourceSystem: string, entityCode: string) => {
+  importCsv: (file: File, requestSourceSystem: string, entityCode: string) => {
     const form = new FormData()
     form.append('file', file)
-    form.append('source_system', sourceSystem)
+    form.append('request_source_system', requestSourceSystem)
     form.append('entity_code', entityCode)
     return request<CsvReport>('/api/records/import/csv', { method: 'POST', body: form })
   },
-  importCsvUpdates: (file: File, sourceSystem: string, entityCode: string, author: string, changeReason: string) => {
+  importCsvUpdates: (file: File, requestSourceSystem: string, entityCode: string, author: string, changeReason: string) => {
     const form = new FormData()
     form.append('file', file)
-    form.append('source_system', sourceSystem)
+    form.append('request_source_system', requestSourceSystem)
     form.append('entity_code', entityCode)
     form.append('author', author)
     form.append('change_reason', changeReason)
     return request<CsvReport>('/api/records/import/csv/updates', { method: 'POST', body: form })
   },
-  importCsvDeactivations: (file: File, sourceSystem: string, entityCode: string, author: string, changeReason: string) => {
+  importCsvDeactivations: (file: File, requestSourceSystem: string, entityCode: string, author: string, changeReason: string) => {
     const form = new FormData()
     form.append('file', file)
-    form.append('source_system', sourceSystem)
+    form.append('request_source_system', requestSourceSystem)
     form.append('entity_code', entityCode)
     form.append('author', author)
     form.append('change_reason', changeReason)

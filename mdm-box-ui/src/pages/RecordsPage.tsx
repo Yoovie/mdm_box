@@ -152,7 +152,7 @@ export function RecordsPage() {
     if (!Object.keys(patch).length) return setFormError('Нет изменений для сохранения')
     const validFrom = edit.validFrom ? new Date(edit.validFrom).toISOString() : undefined
     if (validFrom && dateValue(validFrom) < new Date() && !edit.reason.trim()) return setFormError('Для исправления задним числом укажите причину изменения')
-    update.mutate({ expected_version: current.data.version, source_system: UI_SOURCE_SYSTEM, request_id: requestCode, author: edit.author, change_reason: edit.reason, valid_from: validFrom, attributes: patch })
+    update.mutate({ expected_version: current.data.version, request_source_system: UI_SOURCE_SYSTEM, request_id: requestCode, author: edit.author, change_reason: edit.reason, valid_from: validFrom, attributes: patch })
   }
 
   const displayed = mode === 'current' ? current.data : asOfQuery.data

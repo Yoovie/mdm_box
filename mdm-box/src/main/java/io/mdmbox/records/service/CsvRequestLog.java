@@ -10,7 +10,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 /**
  * Журнал массовых изменений записей через CSV (update / deactivate).
  * Обеспечивает идемпотентность повторной загрузки файла и сериализацию
- * параллельных запросов с одним source_request_id.
+ * параллельных запросов с одним request_id.
  */
 final class CsvRequestLog {
 
@@ -34,15 +34,15 @@ final class CsvRequestLog {
                 "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", Object.class, key.toString());
     }
 
-    Entry find(String operation, String sourceSystem, String requestId, String entityCode) {
+    Entry find(String operation, String requestSourceSystem, String requestId, String entityCode) {
         List<Map<String, Object>> rows = jdbc.queryForList(
                 """
                 SELECT result, golden_key, record_version, errors
                 FROM record_change_request_log
-                WHERE operation = ? AND source_system = ?
-                  AND source_request_id = ? AND entity_code = ?
+                WHERE operation = ? AND request_source_system = ?
+                  AND request_id = ? AND entity_code = ?
                 """,
-                operation, sourceSystem, requestId, entityCode);
+                operation, requestSourceSystem, requestId, entityCode);
         if (rows.isEmpty()) {
             return null;
         }
@@ -61,18 +61,18 @@ final class CsvRequestLog {
                 version == null ? null : ((Number) version).intValue(), errors);
     }
 
-    void log(String operation, String sourceSystem, String requestId, String entityCode,
+    void log(String operation, String requestSourceSystem, String requestId, String entityCode,
              String goldenKey, String result, Integer version, List<String> errors) {
         try {
             jdbc.update("""
-                    INSERT INTO record_change_request_log (operation, source_system,
-                                                           source_request_id, entity_code,
+                    INSERT INTO record_change_request_log (operation, request_source_system,
+                                                           request_id, entity_code,
                                                            golden_key, result,
                                                            record_version, errors)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?::jsonb)
                     """,
-                    operation, sourceSystem, requestId, entityCode, goldenKey, result, version,
-                    errors == null ? null : mapper.writeValueAsString(errors));
+                    operation, requestSourceSystem, requestId, entityCode, goldenKey, result,
+                    version, errors == null ? null : mapper.writeValueAsString(errors));
         } catch (Exception e) {
             throw new IllegalStateException("не удалось записать лог CSV-изменения: "
                     + e.getMessage(), e);

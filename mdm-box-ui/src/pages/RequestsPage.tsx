@@ -26,7 +26,7 @@ import { newRequestCode } from '@/lib/requestCode'
 import { usePageState } from '@/lib/pageState'
 
 function errorText(error: unknown) { return error instanceof Error ? error.message : 'Неизвестная ошибка' }
-const resultStyles = { OK_NEW: 'success', OK_EXISTING: 'warning', REJECTED: 'destructive' } as const
+const resultStyles = { OK_NEW: 'success', OK_EXISTING: 'warning', PENDING: 'warning', REJECTED: 'destructive' } as const
 
 const MAX_DEPTH = 8
 const DEFAULT_ATTRIBUTES = '{\n  "inn": "7707083893",\n  "name_full": "ООО Ромашка"\n}'
@@ -608,7 +608,7 @@ export function RequestsPage() {
       } catch { return showError(new Error('Attributes должен быть корректным JSON-объектом')) }
     }
     setLastRequestCode(requestCode)
-    create.mutate({ source_system: UI_SOURCE_SYSTEM, source_request_id: requestCode, entity_code: entity, attributes: parsed })
+    create.mutate({ request_source_system: UI_SOURCE_SYSTEM, request_id: requestCode, entity_code: entity, attributes: parsed })
   }
 
   function submitUpdate() {
@@ -637,7 +637,7 @@ export function RequestsPage() {
     setLastRequestCode(requestCode)
     update.mutate({
       expected_version: loaded.version,
-      source_system: UI_SOURCE_SYSTEM,
+      request_source_system: UI_SOURCE_SYSTEM,
       request_id: requestCode.trim(),
       author: edit.author,
       change_reason: edit.reason,
@@ -655,7 +655,7 @@ export function RequestsPage() {
     }
     setLastRequestCode(requestCode)
     deactivate.mutate({
-      source_system: UI_SOURCE_SYSTEM,
+      request_source_system: UI_SOURCE_SYSTEM,
       request_id: requestCode.trim(),
       author: edit.author,
       change_reason: edit.reason,

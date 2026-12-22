@@ -23,13 +23,13 @@ import io.mdmbox.records.store.RecordRepository;
  *
  * Поток: идемпотентность (create_request_log) -> загрузка published-версии
  * метамодели -> валидация -> точный матчинг по match_key -> OK_EXISTING |
- * создание записи + версия 1 + outbox Created -> лог результата.
- * Всё — в одной транзакции.
+ * PENDING для match-ключа архивной записи -> создание записи + версия 1 +
+ * outbox Created -> лог результата. Всё — в одной транзакции.
  */
 @Service
 public class CreateRequestService {
 
-    public record CreateRequest(String source_system, String source_request_id,
+    public record CreateRequest(String request_source_system, String request_id,
                                 String entity_code, Map<String, Object> attributes) {}
 
     public record CreateResponse(String result, String golden_key, List<String> errors) {}
@@ -56,14 +56,27 @@ public class CreateRequestService {
     public CreateResponse handle(CreateRequest request) {
         validateIdentity(request);
         lock(lockKey("create-request", request.entity_code(),
-                request.source_system(), request.source_request_id()));
+                request.request_source_system(), request.request_id()));
 
         // 1. Идемпотентность: повтор того же запроса возвращает сохранённый результат
         var existing = findLoggedResult(request);
         if (existing != null) {
             return existing;
         }
+        return process(request, true);
+    }
 
+    /**
+     * Создание записи после решения стюарда по PENDING-заявке.
+     * Лог исходного create-request обновляет вызывающий сервис (StewardService).
+     */
+    @Transactional
+    public CreateResponse createResolved(CreateRequest request) {
+        validateIdentity(request);
+        return process(request, false);
+    }
+
+    private CreateResponse process(CreateRequest request, boolean logResults) {
         EntityRow entity = metamodel.findEntityByCode(request.entity_code())
                 .orElseThrow(() -> ApiException.notFound("сущность " + request.entity_code()));
         VersionRow published = metamodel.findPublished(entity.id())
@@ -74,6 +87,9 @@ public class CreateRequestService {
         // 2. Валидация по схеме published-версии
         List<String> errors = validator.validate(schema, request.attributes());
         if (!errors.isEmpty()) {
+            if (!logResults) {
+                throw ApiException.unprocessable(String.join("; ", errors));
+            }
             logResult(request, "REJECTED", null, errors);
             return new CreateResponse("REJECTED", null, errors);
         }
@@ -92,10 +108,11 @@ public class CreateRequestService {
                 records.lockKey(entity.id(), attr.code(), candidate.toString());
             }
         }
-        for (AttributeRow attr : schema.stream()
+        List<AttributeRow> matchAttributes = schema.stream()
                 .filter(AttributeRow::matchKey)
                 .sorted(Comparator.comparing(AttributeRow::code))
-                .toList()) {
+                .toList();
+        for (AttributeRow attr : matchAttributes) {
             if (!isKeyCandidate(attr)) {
                 continue;
             }
@@ -107,7 +124,9 @@ public class CreateRequestService {
             var currentHolder = holders.stream().filter(RecordRepository.KeyHolder::current)
                     .findFirst().orElse(null);
             if (currentHolder != null) {
-                logResult(request, "OK_EXISTING", currentHolder.goldenKey(), null);
+                if (logResults) {
+                    logResult(request, "OK_EXISTING", currentHolder.goldenKey(), null);
+                }
                 return new CreateResponse("OK_EXISTING", currentHolder.goldenKey(), null);
             }
         }
@@ -124,10 +143,33 @@ public class CreateRequestService {
                 RecordRepository.KeyHolder holder = holders.get(0);
                 throw ApiException.conflict(holder.current()
                         ? "значение атрибута " + attributeLabel(attr) + " уже используется записью "
-                                + holder.goldenKey() + "; извините"
+                                + holder.goldenKey() + holderStatus(holder) + "; извините"
                         : "значение атрибута " + attributeLabel(attr)
                                 + " уже зарезервировано записью " + holder.goldenKey()
                                 + " (будущая версия); извините");
+            }
+        }
+        for (AttributeRow attr : matchAttributes) {
+            if (!isKeyCandidate(attr)) {
+                continue;
+            }
+            Object candidate = request.attributes().get(attr.code());
+            if (candidate == null) {
+                continue;
+            }
+            var archived = records.findArchivedKeyHolders(entity.id(), attr.code(), candidate.toString());
+            if (!archived.isEmpty()) {
+                RecordRepository.KeyHolder holder = archived.get(0);
+                String message = "match-ключ атрибута " + attributeLabel(attr)
+                        + " принадлежит архивной записи " + holder.goldenKey()
+                        + "; запрос передан data steward";
+                if (!logResults) {
+                    throw ApiException.conflict(message);
+                }
+                enqueuePending(request, attr.code(), holder.goldenKey());
+                List<String> pendingErrors = List.of(message);
+                logResult(request, "PENDING", null, pendingErrors);
+                return new CreateResponse("PENDING", null, pendingErrors);
             }
         }
 
@@ -139,18 +181,20 @@ public class CreateRequestService {
 
         String valueJson = toJson(request.attributes());
         long versionId = records.insertVersion(entity.id(), recordId, published.id(),
-                1, valueJson, request.source_system(), "create-request", null,
-                request.source_system(), request.source_request_id(), "approved", "current");
+                1, valueJson, request.request_source_system(), "create-request", null,
+                request.request_source_system(), request.request_id(), "approved", "current", true);
         records.updateCurrentVersion(entity.id(), recordId, versionId);
         RecordRepository.VersionRow inserted = records.findVersionById(entity.id(), versionId)
                 .orElseThrow(() -> new IllegalStateException("не найдена созданная версия записи"));
 
         outbox.append("Created", entity.code(), goldenKey, published.version(),
-                request.source_system(), request.source_request_id(),
+                request.request_source_system(), request.request_id(),
                 outbox.snapshot(goldenKey, 1, published.version(), "active",
                         inserted.validFrom(), inserted.validTo(), request.attributes()));
 
-        logResult(request, "OK_NEW", goldenKey, null);
+        if (logResults) {
+            logResult(request, "OK_NEW", goldenKey, null);
+        }
         return new CreateResponse("OK_NEW", goldenKey, null);
     }
 
@@ -166,12 +210,35 @@ public class CreateRequestService {
                 : "«" + attr.name() + "» (" + attr.code() + ")";
     }
 
+    private String holderStatus(RecordRepository.KeyHolder holder) {
+        return "archived".equals(holder.recordStatus()) ? " (запись в архиве)" : "";
+    }
+
+    private void enqueuePending(CreateRequest request, String attributeCode, String goldenKey) {
+        try {
+            jdbc.update(
+                    """
+                    INSERT INTO create_pending_request (request_source_system, request_id,
+                                                        entity_code, attributes,
+                                                        matched_golden_key, matched_attribute_code)
+                    VALUES (?, ?, ?, ?::jsonb, ?, ?)
+                    ON CONFLICT (request_source_system, request_id, entity_code) DO NOTHING
+                    """,
+                    request.request_source_system(), request.request_id(), request.entity_code(),
+                    toJson(request.attributes()), goldenKey, attributeCode);
+        } catch (Exception e) {
+            throw new ApiException("не удалось поставить запрос в очередь data steward: "
+                    + e.getMessage());
+        }
+    }
+
     private void validateIdentity(CreateRequest request) {
-        if (request == null || request.source_system() == null || request.source_system().isBlank()
-                || request.source_request_id() == null || request.source_request_id().isBlank()
+        if (request == null || request.request_source_system() == null
+                || request.request_source_system().isBlank()
+                || request.request_id() == null || request.request_id().isBlank()
                 || request.entity_code() == null || request.entity_code().isBlank()) {
             throw new ApiException(
-                    "source_system, source_request_id и entity_code обязательны");
+                    "request_source_system, request_id и entity_code обязательны");
         }
     }
 
@@ -193,9 +260,9 @@ public class CreateRequestService {
                 """
                 SELECT result, golden_key, errors
                 FROM create_request_log
-                WHERE source_system = ? AND source_request_id = ? AND entity_code = ?
+                WHERE request_source_system = ? AND request_id = ? AND entity_code = ?
                 """,
-                request.source_system(), request.source_request_id(), request.entity_code());
+                request.request_source_system(), request.request_id(), request.entity_code());
         if (rows.isEmpty()) {
             return null;
         }
@@ -215,16 +282,33 @@ public class CreateRequestService {
     private void logResult(CreateRequest request, String result, String goldenKey, List<String> errors) {
         try {
             jdbc.update("""
-                    INSERT INTO create_request_log (source_system, source_request_id,
+                    INSERT INTO create_request_log (request_source_system, request_id,
                                                     entity_code, result, golden_key, errors)
                     VALUES (?, ?, ?, ?, ?, ?::jsonb)
                     """,
-                    request.source_system(), request.source_request_id(), request.entity_code(),
+                    request.request_source_system(), request.request_id(), request.entity_code(),
                     result, goldenKey, errors == null ? null : mapper.writeValueAsString(errors));
         } catch (ApiException e) {
             throw e;
         } catch (Exception e) {
             throw new ApiException("не удалось записать create_request_log: " + e.getMessage());
+        }
+    }
+
+    public void updateLoggedResult(String requestSourceSystem, String requestId,
+                                   String entityCode, String result, String goldenKey,
+                                   List<String> errors) {
+        try {
+            jdbc.update(
+                    """
+                    UPDATE create_request_log
+                    SET result = ?, golden_key = ?, errors = ?::jsonb
+                    WHERE request_source_system = ? AND request_id = ? AND entity_code = ?
+                    """,
+                    result, goldenKey, errors == null ? null : mapper.writeValueAsString(errors),
+                    requestSourceSystem, requestId, entityCode);
+        } catch (Exception e) {
+            throw new ApiException("не удалось обновить create_request_log: " + e.getMessage());
         }
     }
 

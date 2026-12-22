@@ -31,28 +31,30 @@ public class CsvImportController {
     }
 
     @PostMapping(value = "/csv", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    public CsvImportResponse importCsv(@RequestPart("file") MultipartFile file,
-                                       @RequestParam String source_system,
-                                       @RequestParam String entity_code) {
-        return imports.importCsv(file, source_system, entity_code);
+    public CsvImportResponse importCsv(
+            @RequestPart("file") MultipartFile file,
+            @RequestParam("request_source_system") String requestSourceSystem,
+            @RequestParam("entity_code") String entityCode) {
+        return imports.importCsv(file, requestSourceSystem, entityCode);
     }
 
     @PostMapping(value = "/csv/updates", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    public CsvUpdateResponse importCsvUpdates(@RequestPart("file") MultipartFile file,
-                                              @RequestParam String source_system,
-                                              @RequestParam String entity_code,
-                                              @RequestParam String author,
-                                              @RequestParam String change_reason) {
-        return updates.importCsv(file, source_system, entity_code, author, change_reason);
+    public CsvUpdateResponse importCsvUpdates(
+            @RequestPart("file") MultipartFile file,
+            @RequestParam("request_source_system") String requestSourceSystem,
+            @RequestParam("entity_code") String entityCode,
+            @RequestParam("author") String author,
+            @RequestParam("change_reason") String changeReason) {
+        return updates.importCsv(file, requestSourceSystem, entityCode, author, changeReason);
     }
 
     @PostMapping(value = "/csv/deactivations", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public CsvDeactivationResponse importCsvDeactivations(
             @RequestPart("file") MultipartFile file,
-            @RequestParam String source_system,
-            @RequestParam String entity_code,
-            @RequestParam String author,
-            @RequestParam String change_reason) {
-        return deactivations.importCsv(file, source_system, entity_code, author, change_reason);
+            @RequestParam("request_source_system") String requestSourceSystem,
+            @RequestParam("entity_code") String entityCode,
+            @RequestParam("author") String author,
+            @RequestParam("change_reason") String changeReason) {
+        return deactivations.importCsv(file, requestSourceSystem, entityCode, author, changeReason);
     }
 }

@@ -31,7 +31,7 @@ class FlywayMigrationTest {
                     .load();
             var result = flyway.migrate();
             assertTrue(result.success);
-            assertEquals(12, result.migrationsExecuted);
+            assertEquals(14, result.migrationsExecuted);
 
             Set<String> tables = new HashSet<>();
             try (Connection c = ds.getConnection();
@@ -44,7 +44,7 @@ class FlywayMigrationTest {
             assertTrue(tables.containsAll(Set.of(
                     "entity", "entity_version", "attribute", "composed_type", "enum_type",
                     "data_type", "record", "record_version", "record_version_archive",
-                    "create_request_log", "record_change_request_log",
+                    "create_request_log", "create_pending_request", "record_change_request_log",
                     "outbox_event", "generated_object", "dq_rule", "dq_run", "dq_finding")),
                     "не хватает таблиц: " + tables);
 
@@ -58,20 +58,55 @@ class FlywayMigrationTest {
                 assertEquals(3, rs.getInt(1));
             }
 
-            // V10: жизненный цикл версии записи и ограничение статусов записи.
+            // V12/V13: статусы версии записи и признак активной записи для уникальности.
             try (Connection c = ds.getConnection();
                  ResultSet rs = c.createStatement().executeQuery(
                          """
                          SELECT column_name
                          FROM information_schema.columns
                          WHERE table_schema = 'public' AND table_name = 'record_version'
-                           AND column_name IN ('status', 'workflow_status', 'cancelled_at')
+                           AND column_name IN ('status', 'workflow_status', 'cancelled_at',
+                                               'record_active')
                          """)) {
                 Set<String> columns = new HashSet<>();
                 while (rs.next()) {
                     columns.add(rs.getString(1));
                 }
-                assertTrue(columns.containsAll(Set.of("status", "workflow_status", "cancelled_at")));
+                assertTrue(columns.containsAll(Set.of(
+                        "status", "workflow_status", "cancelled_at", "record_active")));
+            }
+
+            // V14: единые request_source_system/request_id в журналах запросов.
+            try (Connection c = ds.getConnection();
+                 ResultSet rs = c.createStatement().executeQuery(
+                         """
+                         SELECT table_name
+                         FROM information_schema.columns
+                         WHERE table_schema = 'public'
+                           AND table_name IN ('create_request_log', 'create_pending_request',
+                                              'record_change_request_log')
+                           AND column_name IN ('request_source_system', 'request_id')
+                         GROUP BY table_name
+                         HAVING COUNT(*) = 2
+                         """)) {
+                int tablesWithRequestFields = 0;
+                while (rs.next()) {
+                    tablesWithRequestFields++;
+                }
+                assertEquals(3, tablesWithRequestFields);
+            }
+            try (Connection c = ds.getConnection();
+                 ResultSet rs = c.createStatement().executeQuery(
+                         """
+                         SELECT COUNT(*)
+                         FROM information_schema.columns
+                         WHERE table_schema = 'public'
+                           AND table_name IN ('create_request_log', 'create_pending_request',
+                                              'record_change_request_log')
+                           AND column_name IN ('source_system', 'source_request_id')
+                         """)) {
+                assertTrue(rs.next());
+                assertEquals(0, rs.getInt(1));
             }
         }
     }

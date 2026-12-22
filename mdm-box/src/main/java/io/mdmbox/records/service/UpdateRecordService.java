@@ -27,9 +27,9 @@ import io.mdmbox.records.store.RecordRepository.RecordRow;
 @Service
 public class UpdateRecordService {
 
-    public record UpdateRequest(int expected_version, String source_system, String request_id,
-                                String author, String change_reason, String valid_from,
-                                Map<String, Object> attributes) {}
+    public record UpdateRequest(int expected_version, String request_source_system,
+                                String request_id, String author, String change_reason,
+                                String valid_from, Map<String, Object> attributes) {}
 
     public record UpdateResponse(String golden_key, int version, int entity_version) {}
 
@@ -135,14 +135,14 @@ public class UpdateRecordService {
         }
         long versionId = records.insertVersion(entity.id(), record.id(), published.id(),
                 nextVersion, toJson(attributes), request.author(), request.change_reason(),
-                validFrom, request.source_system(), correlationId, "approved",
-                future ? "planned" : "current");
+                validFrom, request.request_source_system(), correlationId, "approved",
+                future ? "planned" : "current", true);
         if (!future) {
             records.updateCurrentVersion(entity.id(), record.id(), versionId);
             RecordRepository.VersionRow inserted = records.findVersionById(entity.id(), versionId)
                     .orElseThrow(() -> new IllegalStateException("не найдена созданная версия записи"));
             outbox.append("Updated", entity.code(), goldenKey, published.version(),
-                    request.source_system(), correlationId,
+                    request.request_source_system(), correlationId,
                     outbox.snapshot(goldenKey, nextVersion, published.version(), record.status(),
                             inserted.validFrom(), inserted.validTo(), attributes));
         }
@@ -347,7 +347,9 @@ public class UpdateRecordService {
             if (conflict != null) {
                 throw ApiException.conflict(conflict.current()
                         ? "значение атрибута " + attributeLabel(attribute) + " уже используется записью "
-                                + conflict.goldenKey() + "; извините"
+                                + conflict.goldenKey()
+                                + ("archived".equals(conflict.recordStatus()) ? " (запись в архиве)" : "")
+                                + "; извините"
                         : "значение атрибута " + attributeLabel(attribute)
                                 + " уже зарезервировано записью " + conflict.goldenKey()
                                 + " (будущая версия); извините");

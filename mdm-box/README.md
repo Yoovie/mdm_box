@@ -114,15 +114,16 @@ YAML откатывает весь пакет. Списочные YAML-прав�
 ```bash
 curl -X POST localhost:8080/api/records/create-request \
   -H 'Content-Type: application/json' \
-  -d '{"source_system": "erp", "source_request_id": "req-1",
+  -d '{"request_source_system": "erp", "request_id": "req-1",
        "entity_code": "legal_entity",
        "attributes": {"inn": "7707083893", "name_full": "ООО Ромашка"}}'
 # -> {"result": "OK_NEW", "golden_key": "LE-000001"}
-# повтор с тем же source_request_id -> тот же ответ (идемпотентность)
+# повтор с тем же request_id -> тот же ответ (идемпотентность)
 # тот же ИНН из другой системы -> {"result": "OK_EXISTING", ...}
 ```
 
-`OK_NEW` возвращается со статусом 201, `OK_EXISTING` — 200, `REJECTED` — 422.
+`OK_NEW` возвращается со статусом 201, `OK_EXISTING` — 200, `PENDING` — 202
+(`Accepted`, заявка передана data steward), `REJECTED` — 422.
 Повторы request ID и запросы с одинаковыми match-ключами сериализуются advisory locks,
 поэтому параллельные create-request не создают дубли. Атрибуты, отсутствующие в
 published-схеме, отклоняются с ошибкой `неизвестный атрибут: <code>`; это же правило
@@ -136,17 +137,51 @@ published-схеме, отклоняются с ошибкой `неизвест
 несколькими `ref_targets` поддерживаются. Публикация версии сущности отклоняется с 422,
 если `ref_targets` пуст или содержит несуществующую сущность.
 
+Если match-ключ запроса принадлежит **архивной** записи, запись не создаётся и не
+возвращается `OK_EXISTING`: create-request получает `202` с `result = PENDING`
+(`golden_key = null`, пояснение в `errors`), а заявка попадает в `create_pending_request`.
+Повтор с тем же `request_id` возвращает сохранённый `PENDING` без дубля заявки.
+Data steward разбирает очередь:
+
+```bash
+# pending | resolved | rejected (по умолчанию pending), limit 1..200
+curl 'localhost:8080/api/steward/pending-requests?status=pending'
+# Реактивировать архивную запись: active + событие Reactivated, лог -> OK_EXISTING
+curl -X POST localhost:8080/api/steward/pending-requests/<id>/reactivate \
+  -H 'Content-Type: application/json' \
+  -d '{"author":"steward","reason":"подтверждено обращение"}'
+# Заменить match-атрибут архивной записи и создать новую запись по запросу
+curl -X POST localhost:8080/api/steward/pending-requests/<id>/replace-key \
+  -H 'Content-Type: application/json' \
+  -d '{"author":"steward","reason":"ключ принадлежал ошибочно","new_value":"7707083894"}'
+# Отклонить заявку: лог -> REJECTED с причиной
+curl -X POST localhost:8080/api/steward/pending-requests/<id>/reject \
+  -H 'Content-Type: application/json' \
+  -d '{"author":"steward","reason":"дубль не подтверждён"}'
+```
+
+`author` и `reason` обязательны. `replace-key` создаёт новую версию архивной записи
+(старая `current → expired`, запись остаётся `archived`, событие `Updated`), затем
+создаёт новую активную запись по исходным атрибутам заявки (`Created`). Повторное
+решение по уже обработанной заявке возвращает 409. `unique_per_entity` действует
+только на активные записи: архивная запись не мешает создать новую с тем же
+значением (если атрибут не является match-ключом), а при реактивации конфликт с
+активной записью отклоняется с 409.
+
 3. **Импортируем CSV** в adoption-режиме через тот же create-request:
 
 ```bash
 curl -X POST localhost:8080/api/records/import/csv \
-  -F source_system=legacy -F entity_code=legal_entity -F file=@legal_entities.csv
+  -F request_source_system=legacy -F entity_code=legal_entity -F file=@legal_entities.csv
 ```
 
 Первая строка CSV — коды атрибутов. Каждая строка получает
-`source_request_id = имя_файла:номер_строки:<хэш заголовка и значений строки>`; повтор того же файла не создаёт дубли, а изменённая строка с тем же именем файла получает новый идентификатор и обрабатывается заново.
-Импорт выполняется чанками по `mdm.import.csv.chunk-size` строк (по умолчанию 500)
-и возвращает построчный отчёт `OK_NEW / OK_EXISTING / REJECTED / ERROR`.
+`request_id = имя_файла:номер_строки:<хэш заголовка и значений строки>`; повтор того же файла не создаёт дубли, а изменённая строка с тем же именем файла получает новый идентификатор и обрабатывается заново.
+Каждая строка выполняется в собственной транзакции: ошибка одной строки получает `ERROR`
+и не откатывает остальные строки и уже поставленные `PENDING`-заявки (ADR-034).
+Отчёт содержит счётчики `total`, `succeeded`, `pending`, `rejected`, `failed` и построчные
+результаты `OK_NEW / OK_EXISTING / PENDING / REJECTED / ERROR`; `PENDING` не входит в
+`succeeded` и означает, что match-ключ принадлежит архивной записи и передан стюарду.
 
 Готовые примеры для всех сущностей контент-пака — в `examples/csv/`:
 `legal_entity.csv`, `person.csv`, `product.csv`, `outlet.csv`, `client.csv`,
@@ -159,12 +194,12 @@ curl -X POST localhost:8080/api/records/import/csv \
 Пустая ячейка означает «атрибут не передан», `[]` — пустой список.
 
 Массовое обновление существующих записей — отдельный режим
-`POST /api/records/import/csv/updates` (multipart: `source_system`,
+`POST /api/records/import/csv/updates` (multipart: `request_source_system`,
 `entity_code`, `author`, `change_reason`, `file`). В заголовке обязательна колонка
 `golden_key`; меняются только колонки из файла, остальные атрибуты берутся из
 текущей версии. Каждая строка — отдельная транзакция и новая версия с событием
 `Updated` (полный снапшот). Повтор запроса идемпотентен через
-`record_change_request_log`: та же пара `source_system` + `файл:строка` возвращает
+`record_change_request_log`: та же пара `request_source_system` + `файл:строка` возвращает
 `OK_EXISTING` и не создаёт вторую версию. Результаты строк:
 `OK_UPDATED / OK_EXISTING / REJECTED / ERROR`; архивные записи, отсутствующий
 golden key, запланированная версия и ошибки валидации отклоняются построчно.
@@ -208,7 +243,7 @@ curl -X POST localhost:8080/api/records/export/legal_entity \
 ```bash
 curl -X PUT localhost:8080/api/records/legal_entity/LE-000001 \
   -H 'Content-Type: application/json' \
-  -d '{"expected_version": 1, "source_system": "erp", "request_id": "update-1",
+  -d '{"expected_version": 1, "request_source_system": "erp", "request_id": "update-1",
        "author": "steward", "change_reason": "уточнение наименования",
        "attributes": {"inn": "7707083893", "name_full": "ООО Ромашка Новая"}}'
 # -> {"golden_key": "LE-000001", "version": 2, "entity_version": 1}
@@ -221,7 +256,7 @@ curl -X PUT localhost:8080/api/records/legal_entity/LE-000001 \
 ```bash
 curl -X PATCH localhost:8080/api/records/legal_entity/LE-000001 \\
   -H 'Content-Type: application/json' \\
-  -d '{"expected_version": 1, "source_system": "erp", "request_id": "update-2",
+  -d '{"expected_version": 1, "request_source_system": "erp", "request_id": "update-2",
        "author": "steward", "change_reason": "уточнение наименования",
        "attributes": {"name_full": "ООО Ромашка Новая"}}'
 # -> {"golden_key": "LE-000001", "version": 2, "entity_version": 1}
@@ -270,6 +305,11 @@ curl -X DELETE localhost:8080/api/records/legal_entity/LE-000001/versions/2
 - Наружу по умолчанию отдаются только `record.status = active` +
   `workflow_status = approved` + `status = current`; as-of не показывает
   неутверждённые и отменённые версии.
+- `record_version.record_active` — технический признак, синхронизированный с
+  `record.status = active` для текущей версии; генерируемые match/unique-индексы
+  строятся с предикатом `status = 'current' AND workflow_status = 'approved' AND record_active`.
+  Поэтому `unique_per_entity` ограничивает только активные записи, а административный
+  `record_active` не меняет историю версий.
 
 Деактивация переводит запись `active → archived`, не создавая новую версию и не
 меняя valid-time. Событие `Deactivated` с полным снапшотом текущей версии пишется
@@ -278,7 +318,7 @@ curl -X DELETE localhost:8080/api/records/legal_entity/LE-000001/versions/2
 ```bash
 curl -X POST localhost:8080/api/records/legal_entity/LE-000001/deactivate \
   -H 'Content-Type: application/json' \
-  -d '{"source_system": "erp", "request_id": "deactivate-1",
+  -d '{"request_source_system": "erp", "request_id": "deactivate-1",
        "author": "steward", "change_reason": "дубль контрагента"}'
 # -> {"golden_key": "LE-000001", "status": "archived", "version": 2}
 ```
@@ -309,7 +349,7 @@ curl localhost:8080/api/records/legal_entity/LE-000001/versions
 6. **События** Created/Updated/Deactivated лежат в `outbox_event` (конверт по ADR-007).
 Payload всегда содержит полный снапшот: `golden_key`, `version`, `entity_version`,
 `record_status`, `valid_from`, `valid_to`, `attributes`.
-Поле `correlation_id` в конверте и `record_version` заполняется из `request_id` операции: для create-request — `source_request_id`, для update/deactivate — `request_id` (или UUID, если он не передан), для CSV — `file:row:hash`. Read-only лента доступна с фильтром и лимитом (1–500, по умолчанию 100):
+Поле `correlation_id` в конверте и `record_version` заполняется из `request_id` операции: для create-request — `request_id`, для update/deactivate — `request_id` (или UUID, если он не передан), для CSV — `file:row:hash`. Read-only лента доступна с фильтром и лимитом (1–500, по умолчанию 100):
 
 ```bash
 curl 'localhost:8080/api/outbox?entity=legal_entity&limit=100'
