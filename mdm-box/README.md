@@ -402,8 +402,9 @@ curl localhost:8080/api/records/legal_entity/LE-000001/versions
 `cursor` — `next_cursor` предыдущего ответа. Ответ содержит `items` и `next_cursor: null`
 на последней странице. Атрибутные фильтры передаются прямыми query-параметрами и работают
 только на равенство по `match_key`/`unique_per_entity`; для остальных возвращается 400
-`атрибут не индексирован: <code>`. `/versions` возвращает всю историю, включая будущие
-версии, по `record_version DESC`. В ответах чтения `valid_from`/`valid_to` отдаются
+`атрибут не индексирован: <code>`. `/versions` возвращает историю утверждённых
+(`workflow_status = approved`) версий, включая будущие и отменённые `planned`, по
+`record_version DESC`; `draft`/`on_approval`/`rejected` не отдаются. В ответах чтения `valid_from`/`valid_to` отдаются
 в ISO-8601; открытый интервал — `valid_to: null` (UI показывает `∞`). В БД открытый
 `valid_to` по-прежнему хранится как `timestamptz 'infinity'`.
 

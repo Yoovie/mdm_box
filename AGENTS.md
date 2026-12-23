@@ -207,7 +207,9 @@ E2E создаёт собственную сущность `ui_vendor_*` и **з
 - Список записей: keyset по `record.id ASC`, `limit` по умолчанию 50 и hard cap 200,
   `cursor = next_cursor`; без `OFFSET` и `COUNT(*)`. Атрибутные фильтры — прямые
   query-параметры, только равенство по `match_key`/`unique_per_entity`.
-  `GET /{entity}/{goldenKey}/versions` возвращает всю историю одним запросом.
+  `GET /{entity}/{goldenKey}/versions` возвращает всю историю утверждённых
+  (`workflow_status = approved`) версий одним запросом; `draft`/`on_approval`/`rejected`
+  не отдаются.
 - Create-request с ключом архивной записи или planned-версии → `PENDING`
   (`conflict_type = archived_key | planned_key`, см. инвариант 13).
   Общие блокировки — advisory-locks по identity запроса и ключам в отсортированном

@@ -363,6 +363,7 @@ public class RecordRepository {
                        workflow_status, cancelled_at, status
                 FROM record_version
                 WHERE entity_id = ? AND record_id = ?
+                  AND workflow_status = 'approved'
                 ORDER BY version DESC
                 """,
                 (rs, n) -> new VersionHistoryRow(

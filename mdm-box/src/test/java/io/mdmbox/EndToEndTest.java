@@ -2388,8 +2388,13 @@ class EndToEndTest {
         assertEquals(1, records.findVersionAsOf(record,
                 OffsetDateTime.now().plusHours(1).toString()).orElseThrow().version());
         var history = recordController.versions("legal_entity", "LE-000001");
-        assertEquals("draft", history.get(0).workflow_status());
-        assertEquals("new", history.get(0).status());
+        assertEquals(1, history.size());
+        assertEquals(1, history.get(0).record_version());
+        assertEquals("approved", history.get(0).workflow_status());
+        assertEquals("current", history.get(0).status());
+        assertEquals("draft", jdbc.queryForObject(
+                "SELECT workflow_status FROM record_version WHERE entity_id = 1 AND version = 2",
+                String.class));
         assertThrows(ApiException.Conflict.class, () ->
                 transactions.executeWithoutResult(status -> recordController.cancelScheduledVersion(
                         "legal_entity", "LE-000001", 2)));
@@ -2401,9 +2406,12 @@ class EndToEndTest {
                 WHERE record_id = (SELECT id FROM record WHERE golden_key = 'LE-000001')
                   AND entity_id = 1 AND version = 2
                 """);
-        var rejected = recordController.versions("legal_entity", "LE-000001").get(0);
-        assertEquals("rejected", rejected.workflow_status());
-        assertEquals("cancelled", rejected.status());
+        var historyAfterReject = recordController.versions("legal_entity", "LE-000001");
+        assertEquals(1, historyAfterReject.size());
+        assertEquals(1, historyAfterReject.get(0).record_version());
+        assertEquals("rejected", jdbc.queryForObject(
+                "SELECT workflow_status FROM record_version WHERE entity_id = 1 AND version = 2",
+                String.class));
     }
 
     @Test
