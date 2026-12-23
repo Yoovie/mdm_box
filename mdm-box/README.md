@@ -6,7 +6,7 @@
 
 ## Стек
 
-- Java 21 (целевая; код совместим с 17) + Spring Boot 3 + Maven
+- Java 21 + Spring Boot 3 + Maven
 - PostgreSQL (единственная поддерживаемая СУБД, ADR-018) + Flyway (ADR-026)
 - Модульный монолит (ADR-012): `metamodel`, `records`, `integration/outbox`
 
@@ -28,6 +28,10 @@ mvn spring-boot:run -Dspring-boot.run.profiles=dev
 ```bash
 mvn test
 ```
+
+Полный `mvn test` выполняется в CI на Ubuntu с Java 21 (`.github/workflows/ci.yml`);
+локально на macOS embedded PostgreSQL может требовать поднятия лимита SysV shared memory
+(см. `AGENTS.md`).
 
 ## Поток работы (MVP)
 
@@ -532,6 +536,6 @@ src/test/java/    миграционный и сквозной тесты (embed
 
 ## Что дальше (по плану MVP)
 
-- Статусная модель версий записей (ADR-006)
 - Merged + tombstone (ADR-008), релей outbox в Kafka (ADR-020)
+- Аутентификация, роли и workflow согласования версий (ADR-023)
 - Исполнение checksum/default/constraints из контент-пака

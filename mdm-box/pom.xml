@@ -18,9 +18,8 @@
     <description>Metadata-driven MDM (NSI) box product. See ADR baseline.</description>
 
     <properties>
-        <!-- Продуктовая цель — Java 21 (ADR-012). В песочнице собираем на 17,
-             код 21-специфичных фич не использует. -->
-        <java.version>17</java.version>
+        <!-- Продуктовая цель — Java 21 (ADR-012). -->
+        <java.version>21</java.version>
         <!-- zonky embedded-postgres требует более свежий commons-lang3,
              чем управляемый Spring Boot 3.3.5 -->
         <commons-lang3.version>3.17.0</commons-lang3.version>

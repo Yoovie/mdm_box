@@ -31,8 +31,7 @@ Java + Spring Boot + PostgreSQL, отдельная админ-консоль н
 
 ## Стек и версии
 
-- Бэкенд: Java 21 — продуктовая цель (ADR-012); `pom.xml` собирает на **17**,
-  код не должен использовать 21-специфичные фичи без отдельного решения.
+- Бэкенд: Java 21 (ADR-012); `pom.xml` собирает на **21**.
 - Spring Boot 3.3.5, Maven, Spring JDBC (без JPA), Flyway, Jackson.
 - PostgreSQL — единственная поддерживаемая СУБД (ADR-018). Другие СУБД не добавлять.
 - Фронтенд: React 19, TypeScript, Vite, Tailwind, shadcn/ui, React Router, TanStack Query.
@@ -70,6 +69,14 @@ npm run build      # tsc -b && vite build — обязательная пров�
 npm run lint       # oxlint
 npm run test:e2e   # требует запущенных бэкенда и UI, Chromium
 ```
+
+### CI
+
+GitHub Actions (`.github/workflows/ci.yml`) на Ubuntu выполняет:
+
+- backend: `mvn -B test` на Java 21 (полный `EndToEndTest` через embedded PostgreSQL);
+- frontend: `npm ci`, `npm run build`, `npm run lint`;
+- E2E: PostgreSQL 16 сервисом, backend в профиле `dev`, Vite и `npm run test:e2e`.
 
 E2E создаёт собственную сущность `ui_vendor_*` и **загрязняет локальную БД**.
 Не запускать против БД с данными, которые нельзя менять. Тест ожидает HTTP `409`
@@ -280,12 +287,11 @@ cd ../mdm-box-ui && npm run build && npm run lint
 
 Это не разрешение нарушать ADR, а честная карта текущего состояния:
 
-- `pom.xml` таргетит Java 17 при продуктовой цели Java 21.
 - Нет аутентификации/авторизации (ADR-023): API открыт, ролей и токенов нет.
 - Нет релея outbox в Kafka/RabbitMQ (ADR-020) — только таблица и read-only лента.
 - Контент-пак импортируется с нормализацией `validation`, но checksum/default/constraints
   пока не исполняются; такие ограничения возвращаются в `warnings` отчёта импорта.
-- `Merged` + tombstone, иерархии, DQ-правила — итерация 2 и позже.
+- `Merged` + tombstone, иерархии — итерация 2 и позже.
 - Полноценный workflow-UI/переходы `draft → on_approval → approved/rejected` и роли — итерация 2;
   модель версии и гейт `approved` уже есть (ADR-028), а create/update/CSV пока автоматически
   создают `approved`-версии.

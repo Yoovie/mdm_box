@@ -1,0 +1,112 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: mdm-box/pom.xml
+      - name: Backend tests
+        working-directory: mdm-box
+        run: mvn -B test
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: mdm-box-ui/package-lock.json
+      - name: Install dependencies
+        working-directory: mdm-box-ui
+        run: npm ci
+      - name: Build and lint
+        working-directory: mdm-box-ui
+        run: |
+          npm run build
+          npm run lint
+
+  e2e:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: mdm
+          POSTGRES_USER: mdm
+          POSTGRES_PASSWORD: mdm
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U mdm -d mdm"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: mdm-box/pom.xml
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: mdm-box-ui/package-lock.json
+      - name: Build backend jar
+        working-directory: mdm-box
+        run: mvn -B -DskipTests package
+      - name: Start backend
+        run: |
+          java -jar mdm-box/target/mdm-box-0.1.0-SNAPSHOT.jar --spring.profiles.active=dev > backend.log 2>&1 &
+          echo $! > backend.pid
+          for i in $(seq 1 90); do
+            if curl -sf http://localhost:8080/api/metamodel/entities > /dev/null; then exit 0; fi
+            sleep 1
+          done
+          cat backend.log
+          exit 1
+      - name: Install UI dependencies
+        working-directory: mdm-box-ui
+        run: npm ci
+      - name: Start frontend
+        working-directory: mdm-box-ui
+        run: |
+          npm run dev -- --host 127.0.0.1 > ../ui.log 2>&1 &
+          echo $! > ../ui.pid
+          for i in $(seq 1 60); do
+            if curl -sf http://localhost:5173 > /dev/null; then exit 0; fi
+            sleep 1
+          done
+          cat ../ui.log
+          exit 1
+      - name: Install Playwright Chromium
+        working-directory: mdm-box-ui
+        run: npx playwright install --with-deps chromium
+      - name: Run Playwright E2E
+        working-directory: mdm-box-ui
+        run: npm run test:e2e
+      - name: Upload E2E artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-artifacts
+          path: |
+            backend.log
+            ui.log
+            mdm-box-ui/test-results
+          if-no-files-found: ignore
