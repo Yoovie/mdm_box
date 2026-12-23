@@ -39,17 +39,19 @@ public class OutboxService {
     public void append(String eventType, String entityType, String entityKey,
                        int recordVersion, int entityVersion, String sourceSystem,
                        String correlationId, SnapshotPayload payload) {
+        String payloadJson;
         try {
-            jdbc.update("""
-                    INSERT INTO outbox_event (event_type, entity_type, entity_key,
-                                              record_version, entity_version, source_system,
-                                              correlation_id, payload)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?::jsonb)
-                    """,
-                    eventType, entityType, entityKey, recordVersion, entityVersion,
-                    sourceSystem, correlationId, mapper.writeValueAsString(payload));
+            payloadJson = mapper.writeValueAsString(payload);
         } catch (Exception e) {
             throw new ApiException("не удалось сериализовать payload outbox: " + e.getMessage());
         }
+        jdbc.update("""
+                INSERT INTO outbox_event (event_type, entity_type, entity_key,
+                                          record_version, entity_version, source_system,
+                                          correlation_id, payload)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?::jsonb)
+                """,
+                eventType, entityType, entityKey, recordVersion, entityVersion,
+                sourceSystem, correlationId, payloadJson);
     }
 }

@@ -129,10 +129,12 @@ E2E создаёт собственную сущность `ui_vendor_*` и **з
 13. **Активная уникальность и PENDING (ADR-032).** `unique_per_entity` действует
     только на `record.status = active`; для этого `record_version.record_active`
     синхронизируется с текущей версией записи и входит в предикат generated-индексов.
-    Match-ключ текущей версии архивной записи, а также значение ключевого атрибута
-    (`match_key` или `unique_per_entity`), зарезервированное planned-версией активной
-    записи, в create-request не даёт `OK_EXISTING` и не создаёт запись: запрос получает
-    `PENDING` (202), попадает в `create_pending_request` с `conflict_type`
+    Совпадение `match_key` или `unique_per_entity` с текущей версией активной записи
+    в create-request даёт `OK_EXISTING` с golden key этой записи и пишется в лог
+    (повтор идемпотентен). Match-ключ текущей версии архивной записи, а также значение
+    ключевого атрибута (`match_key` или `unique_per_entity`), зарезервированное
+    planned-версией активной записи, не даёт `OK_EXISTING` и не создаёт запись: запрос
+    получает `PENDING` (202), попадает в `create_pending_request` с `conflict_type`
     (`archived_key` | `planned_key`) и решается стюардом с обновлением лога и outbox
     в одной транзакции (`reactivate`/`replace-key` — только для `archived_key`,
     `cancel-planned-accept-create` — для `planned_key`, `reject` — для обоих).
@@ -296,6 +298,8 @@ cd ../mdm-box-ui && npm run build && npm run lint
 - При обновлении записи блокируются новые значения ключей, но не старые: редкая
   гонка с параллельным create-request по старому ключу может кратковременно вернуть
   `OK_EXISTING`/`409`; дубликатов нет, повтор даёт корректный результат.
+- Reaper DQ-запусков при старте помечает все `running` в БД; рассчитан на один
+  экземпляр приложения (ADR-025). Для нескольких экземпляров нужен owner/heartbeat.
 - Тесты на macOS могут требовать поднятия `kern.sysv.shmmax` (см. раздел «Команды»).
 
 ## Правила для агентов

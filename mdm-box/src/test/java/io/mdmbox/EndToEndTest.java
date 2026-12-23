@@ -473,6 +473,32 @@ class EndToEndTest {
     }
 
     @Test
+    void republishingReplacesLegacyIndexNames() {
+        jdbc.execute("""
+                CREATE UNIQUE INDEX uq_legal_entity_inn
+                ON record_version_legal_entity ((value->>'inn'))
+                WHERE status = 'current' AND workflow_status = 'approved' AND record_active
+                """);
+        assertEquals(1, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM pg_class WHERE relname = 'uq_legal_entity_inn'",
+                Integer.class));
+        metamodelService.createDraft("legal_entity");
+        metamodelService.publish("legal_entity");
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM pg_class WHERE relname = 'uq_legal_entity_inn'",
+                Integer.class));
+        assertEquals(1, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM pg_class WHERE relname = 'uq_1_inn'",
+                Integer.class));
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM generated_object WHERE object_name = 'uq_legal_entity_inn'",
+                Integer.class));
+        assertEquals(1, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM generated_object WHERE object_name = 'uq_1_inn'",
+                Integer.class));
+    }
+
+    @Test
     void entityPrefixAndNameAreUnique() {
         var prefixConflict = assertThrows(ApiException.Conflict.class, () ->
                 metamodelService.createEntity("other_prefix", "Другое юрлицо", "flat", "LE"));
@@ -2611,6 +2637,109 @@ class EndToEndTest {
     }
 
     @Test
+    void activationOutboxFailureIsQuarantinedAndDoesNotBlockOthers() throws Exception {
+        createRequestService.handle(new CreateRequest(
+                "erp", "act-outbox-1", "legal_entity",
+                Map.of("inn", "7707083893", "name_full", "Первая")));
+        createRequestService.handle(new CreateRequest(
+                "erp", "act-outbox-2", "legal_entity",
+                Map.of("inn", "7801000005", "name_full", "Вторая")));
+        String future = OffsetDateTime.now().plusDays(1).toString();
+        transactions.executeWithoutResult(status -> updateRecordService.handle(
+                "legal_entity", "LE-000001", new UpdateRequest(
+                        1, "erp", "act-outbox-plan-1", "steward", "плановая 1", future,
+                        Map.of("inn", "7707083893", "name_full", "Первая будущая"))));
+        transactions.executeWithoutResult(status -> updateRecordService.handle(
+                "legal_entity", "LE-000002", new UpdateRequest(
+                        1, "erp", "act-outbox-plan-2", "steward", "плановая 2", future,
+                        Map.of("inn", "7801000005", "name_full", "Вторая будущая"))));
+        jdbc.update("""
+                UPDATE record_version
+                SET valid_from = now() - interval '1 minute'
+                WHERE entity_id = 1 AND version = 2
+                """);
+        jdbc.execute("""
+                CREATE FUNCTION fail_outbox_le1() RETURNS trigger AS $$
+                BEGIN
+                  IF NEW.entity_key = 'LE-000001' THEN
+                    RAISE EXCEPTION 'outbox fail for %', NEW.entity_key;
+                  END IF;
+                  RETURN NEW;
+                END;
+                $$ LANGUAGE plpgsql
+                """);
+        jdbc.execute("""
+                CREATE TRIGGER fail_outbox_le1_trigger
+                BEFORE INSERT ON outbox_event
+                FOR EACH ROW EXECUTE FUNCTION fail_outbox_le1()
+                """);
+
+        assertEquals(1, activationService.activateDueVersions());
+
+        var first = records.findByGoldenKey(1L, "LE-000001").orElseThrow();
+        var second = records.findByGoldenKey(1L, "LE-000002").orElseThrow();
+        assertEquals(1, records.findCurrentVersion(first).orElseThrow().version());
+        assertEquals(2, records.findCurrentVersion(second).orElseThrow().version());
+        assertEquals(1, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM outbox_event WHERE event_type = 'Updated'", Integer.class));
+        assertTrue(jdbc.queryForObject(
+                "SELECT payload::text FROM outbox_event WHERE event_type = 'Updated'",
+                String.class).contains("Вторая будущая"));
+
+        Map<String, Object> failure = jdbc.queryForMap(
+                "SELECT * FROM record_version_activation_log");
+        assertTrue(failure.get("error_message").toString().contains("outbox fail"));
+        assertNull(failure.get("resolved_at"));
+        UUID taskId = jdbc.queryForObject(
+                "SELECT task_id FROM record_version_activation_log", UUID.class);
+        assertNotNull(taskId);
+        assertEquals("record_activation_failed", jdbc.queryForObject(
+                "SELECT task_type FROM steward_task WHERE id = ?", String.class, taskId));
+        assertEquals("open", jdbc.queryForObject(
+                "SELECT status FROM steward_task WHERE id = ?", String.class, taskId));
+        assertEquals(0, activationService.activateDueVersions());
+    }
+
+    @Test
+    void stewardCancelPlannedResolvesAlreadyActiveBeforeCancellingPlanned() {
+        createRequestService.handle(new CreateRequest(
+                "erp", "already-cur-1", "legal_entity",
+                Map.of("inn", "7707083893", "name_full", "ООО Ромашка")));
+        String reservedInn = "7801000099";
+        transactions.executeWithoutResult(status -> updateRecordService.handle(
+                "legal_entity", "LE-000001", new UpdateRequest(
+                        1, "erp", null, "steward", "план нового ИНН",
+                        OffsetDateTime.now().plusDays(2).toString(),
+                        Map.of("inn", reservedInn, "name_full", "ООО Ромашка План"))));
+        assertEquals("PENDING", createRequestService.handle(new CreateRequest(
+                "erp", "already-cur-2", "legal_entity",
+                Map.of("inn", reservedInn, "name_full", "Новая организация"))).result());
+        var queued = pendingRequests.list("pending", 100).get(0);
+        Long recordId = jdbc.queryForObject(
+                "SELECT id FROM record WHERE entity_id = 1 AND golden_key = 'LE-000001'",
+                Long.class);
+        // Имитируем, что текущая версия уже получила запрошенное значение.
+        jdbc.update("""
+                UPDATE record_version
+                SET value = value || jsonb_build_object('inn', ?)
+                WHERE entity_id = 1 AND record_id = ? AND status = 'current'
+                """, reservedInn, recordId);
+
+        var resolved = transactions.execute(status -> stewardService.cancelPlannedAcceptCreate(
+                queued.id(), "steward", "текущая уже совпадает"));
+        assertEquals("resolved", resolved.status());
+        assertEquals("already_active", resolved.resolution());
+        assertEquals("LE-000001", resolved.resultGoldenKey());
+        assertEquals("planned", records.findVersion(1L, recordId, 2)
+                .orElseThrow().status());
+        assertNull(records.findVersion(1L, recordId, 2).orElseThrow().cancelledAt());
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM record", Integer.class));
+        assertEquals("OK_EXISTING", jdbc.queryForObject(
+                "SELECT result FROM create_request_log WHERE request_id = 'already-cur-2'",
+                String.class));
+    }
+
+    @Test
     void stewardCancelsPlannedVersionAndCreatesRecord() throws Exception {
         createRequestService.handle(new CreateRequest(
                 "erp", "cancel-planned-1", "legal_entity",
@@ -2854,10 +2983,18 @@ class EndToEndTest {
                 "erp", "uniq-2", "unique_entity", Map.of("code", "X")));
         assertEquals("OK_NEW", second.result());
         assertEquals("UE-000002", second.golden_key());
-        var conflict = assertThrows(ApiException.Conflict.class, () ->
-                createRequestService.handle(new CreateRequest(
-                        "erp", "uniq-3", "unique_entity", Map.of("code", "X"))));
-        assertTrue(conflict.getMessage().contains("уже используется записью UE-000002"));
+        var existing = createRequestService.handle(new CreateRequest(
+                "erp", "uniq-3", "unique_entity", Map.of("code", "X")));
+        assertEquals("OK_EXISTING", existing.result());
+        assertEquals("UE-000002", existing.golden_key());
+        assertEquals("OK_EXISTING", jdbc.queryForObject(
+                "SELECT result FROM create_request_log WHERE request_id = 'uniq-3'", String.class));
+        assertEquals("UE-000002", jdbc.queryForObject(
+                "SELECT golden_key FROM create_request_log WHERE request_id = 'uniq-3'", String.class));
+        assertEquals("OK_EXISTING", createRequestService.handle(new CreateRequest(
+                "erp", "uniq-3", "unique_entity", Map.of("code", "X"))).result());
+        assertEquals(2, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM record WHERE entity_id = ?", Integer.class, entityId));
         assertEquals("archived", records.findByGoldenKey(entityId, "UE-000001").orElseThrow().status());
         assertEquals("active", records.findByGoldenKey(entityId, "UE-000002").orElseThrow().status());
     }

@@ -220,23 +220,22 @@ public class StewardService {
                     + matchedAttribute.code() + ": " + id);
         }
 
+        if (keyMatches(current.value(), matchedAttribute.code(),
+                requestedValue, record.goldenKey())) {
+            if (!pending.resolve(id, "resolved", "already_active",
+                    record.goldenKey(), author, reason)) {
+                throw ApiException.conflict("заявка уже обработана: " + id);
+            }
+            createRequests.updateLoggedResult(row.requestSourceSystem(), row.requestId(),
+                    row.entityCode(), "OK_EXISTING", record.goldenKey(), null);
+            return pending.find(id).orElseThrow();
+        }
         RecordRepository.VersionRow planned = records.findPlannedVersion(
                         entity.id(), record.id(), current.version())
                 .filter(version -> keyMatches(version.value(), matchedAttribute.code(),
                         requestedValue, record.goldenKey()))
                 .orElse(null);
-        if (planned == null) {
-            if (keyMatches(current.value(), matchedAttribute.code(),
-                    requestedValue, record.goldenKey())) {
-                if (!pending.resolve(id, "resolved", "already_active",
-                        record.goldenKey(), author, reason)) {
-                    throw ApiException.conflict("заявка уже обработана: " + id);
-                }
-                createRequests.updateLoggedResult(row.requestSourceSystem(), row.requestId(),
-                        row.entityCode(), "OK_EXISTING", record.goldenKey(), null);
-                return pending.find(id).orElseThrow();
-            }
-        } else {
+        if (planned != null) {
             if (!records.cancelVersion(entity.id(), planned.id())) {
                 throw ApiException.conflict("planned-версия уже отменена или не является planned: "
                         + planned.version());

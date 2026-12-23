@@ -1,11 +1,16 @@
 package io.mdmbox.records.service;
 
+import java.sql.SQLException;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.QueryTimeoutException;
+import org.springframework.dao.TransientDataAccessException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -75,21 +80,39 @@ public class RecordActivationService {
     private int activateChunk() {
         List<ActivationRow> dueVersions = records.findDueVersionsForActivation(BATCH_SIZE);
         for (ActivationRow version : dueVersions) {
-            Map<String, Object> attributes;
             try {
-                attributes = attributesOf(version);
+                Map<String, Object> attributes = attributesOf(version);
+                records.updateCurrentVersion(version.entityId(), version.recordId(), version.id());
+                outbox.append("Updated", version.entityCode(), version.goldenKey(),
+                        version.version(), version.entityVersion(), version.sourceSystem(),
+                        version.correlationId(),
+                        outbox.snapshot(version.goldenKey(), version.version(), version.entityVersion(),
+                                version.recordStatus(), version.validFrom(), version.validTo(),
+                                attributes));
             } catch (RuntimeException e) {
+                if (isInfrastructureFailure(e)) {
+                    throw e;
+                }
                 throw new ActivationFailure(version, e);
             }
-            records.updateCurrentVersion(version.entityId(), version.recordId(), version.id());
-            outbox.append("Updated", version.entityCode(), version.goldenKey(),
-                    version.version(), version.entityVersion(), version.sourceSystem(),
-                    version.correlationId(),
-                    outbox.snapshot(version.goldenKey(), version.version(), version.entityVersion(),
-                            version.recordStatus(), version.validFrom(), version.validTo(),
-                            attributes));
         }
         return dueVersions.size();
+    }
+
+    private boolean isInfrastructureFailure(RuntimeException error) {
+        if (error instanceof TransientDataAccessException
+                || error instanceof DataAccessResourceFailureException
+                || error instanceof QueryTimeoutException) {
+            return true;
+        }
+        if (error instanceof DataAccessException dataAccess) {
+            Throwable cause = dataAccess.getMostSpecificCause();
+            if (cause instanceof SQLException sql && sql.getSQLState() != null
+                    && sql.getSQLState().startsWith("08")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean recordFailure(ActivationRow version, Throwable error) {

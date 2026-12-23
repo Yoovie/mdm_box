@@ -148,9 +148,10 @@ public class CreateRequestService {
             if (!holders.isEmpty()) {
                 RecordRepository.KeyHolder holder = holders.get(0);
                 if (holder.current()) {
-                    throw ApiException.conflict("значение атрибута " + attributeLabel(attr)
-                            + " уже используется записью " + holder.goldenKey()
-                            + holderStatus(holder) + "; извините");
+                    if (logResults) {
+                        logResult(request, "OK_EXISTING", holder.goldenKey(), null);
+                    }
+                    return new CreateResponse("OK_EXISTING", holder.goldenKey(), null);
                 }
                 String message = "значение атрибута " + attributeLabel(attr)
                         + " зарезервировано planned-версией записи " + holder.goldenKey()
@@ -223,10 +224,6 @@ public class CreateRequestService {
         return attr.name() == null || attr.name().isBlank()
                 ? attr.code()
                 : "«" + attr.name() + "» (" + attr.code() + ")";
-    }
-
-    private String holderStatus(RecordRepository.KeyHolder holder) {
-        return "archived".equals(holder.recordStatus()) ? " (запись в архиве)" : "";
     }
 
     private void enqueuePending(CreateRequest request, Map<String, Object> attributes,
