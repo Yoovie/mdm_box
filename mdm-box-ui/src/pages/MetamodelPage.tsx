@@ -236,9 +236,10 @@ export function MetamodelPage() {
   const regexSupported = regexDataTypes.includes(attributeForm.dataType)
 
   useEffect(() => {
-    if (!visibleEntities.length) { setSelected(''); return }
+    if (!visibleEntities.length) { if (!entities.isFetching) setSelected(''); return }
+    if (entities.isFetching) return
     if (!visibleEntities.some(entity => entity.code === selected)) setSelected(visibleEntities[0].code)
-  }, [visibleEntities, selected, setSelected])
+  }, [visibleEntities, selected, setSelected, entities.isFetching])
 
   function invalidate(code?: string) {
     void queryClient.invalidateQueries({ queryKey: ['entities'] })

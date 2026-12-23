@@ -55,7 +55,6 @@ test('полный сценарий MDM на живом бэкенде', async (
       'target.yaml': `entity:\n  code: ${targetEntity}\n  name: Цель ссылки E2E ${runId}\n  kind: flat\n  key_prefix: ${targetPrefix}\n  match_keys: [code]\n  attributes:\n    - {code: code, name: Код, data_type: string, required: true, unique_per_entity: true}\n`,
     }),
   })
-  await page.getByRole('button', { name: 'Импортировать пакет' }).click()
   await expect(page.getByText(`Контент-пак ui-e2e-${runId} загружен`)).toBeVisible()
   await expect(page.getByText(targetEntity, { exact: true }).first()).toBeVisible()
 
@@ -63,13 +62,11 @@ test('полный сценарий MDM на живом бэкенде', async (
   await page.getByLabel('Код', { exact: true }).fill(entityCode)
   await page.getByLabel('Название', { exact: true }).fill(`Поставщик E2E ${runId}`)
   await page.getByLabel('Префикс ключа').fill(entityPrefix)
-  await page.getByRole('button', { name: 'Создать', exact: true }).click()
+  await page.getByRole('button', { name: 'Сохранить', exact: true }).click()
   await expect(page.getByText(`Сущность ${entityCode} создана`)).toBeVisible()
-  await expect(page.getByRole('heading', { name: 'Добавить атрибут в draft v1' })).toBeVisible()
-  await expect(page.getByLabel('Regex (необязательно)')).toHaveCount(0)
-  await expect(page.getByRole('button', { name: 'Создать новую версию', exact: true })).toHaveAttribute('title', 'Черновая версия уже существует')
-  const entityTable = page.getByRole('table').filter({ has: page.getByRole('cell', { name: entityCode, exact: true }) })
-  await expect(entityTable.getByRole('columnheader', { name: 'Тип', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: 'Добавить атрибут в черновую версию' })).toBeVisible()
+  await expect(page.getByLabel('Проверка формата (regex)', { exact: true })).toHaveCount(1)
+  await expect(page.getByRole('button', { name: 'Создать новую версию', exact: true })).toHaveAttribute('title', 'Черновая версия уже открыта')
   const layout = await page.getByRole('heading', { name: 'Сущности', exact: true }).evaluate(element => {
     const panel = element.parentElement?.parentElement
     const details = panel?.nextElementSibling
@@ -84,52 +81,54 @@ test('полный сценарий MDM на живом бэкенде', async (
 
   await page.getByLabel('Код', { exact: true }).fill('external_id')
   await page.getByLabel('Название', { exact: true }).fill('Внешний идентификатор')
-  await page.getByLabel('Required', { exact: true }).check()
-  await page.getByLabel('Match key', { exact: true }).check()
-  await page.getByLabel('Unique per entity', { exact: true }).check()
-  await page.getByRole('button', { name: 'Добавить атрибут', exact: true }).click()
-  await expect(page.getByText('Атрибут добавлен в черновую версию')).toBeVisible()
+  await page.getByLabel('Обязательность', { exact: true }).check()
+  await page.getByLabel('Ключ матчинга (match_key)', { exact: true }).check()
+  await page.getByLabel('Уникальный в сущности (unique_per_entity)', { exact: true }).check()
+  await page.getByRole('button', { name: 'Добавить в черновую версию', exact: true }).click()
+  await expect(page.getByText('Атрибут изменён в черновой версии. Нажмите «Сохранить», чтобы записать в БД.')).toBeVisible()
   await expect(page.getByText('external_id', { exact: true }).first()).toBeVisible()
   const attributesTable = page.getByRole('table').filter({ has: page.getByText('external_id', { exact: true }) })
-  await expect(attributesTable.getByRole('columnheader', { name: 'Проверки', exact: true })).toBeVisible()
+  await expect(attributesTable.getByRole('columnheader', { name: 'Валидация', exact: true })).toBeVisible()
   await expect(attributesTable.getByRole('columnheader', { name: 'Regex', exact: true })).toHaveCount(0)
   await expect(attributesTable.getByRole('cell', { name: 'нет', exact: true }).last()).toBeVisible()
 
   await page.getByLabel('Код', { exact: true }).fill('display_name')
   await page.getByLabel('Название', { exact: true }).fill('Наименование')
-  await page.getByLabel('Required', { exact: true }).check()
-  await page.getByRole('button', { name: 'Добавить атрибут', exact: true }).click()
+  await page.getByLabel('Обязательность', { exact: true }).check()
+  await page.getByRole('button', { name: 'Добавить в черновую версию', exact: true }).click()
   await expect(page.getByText('display_name', { exact: true }).first()).toBeVisible()
 
   await page.getByLabel('Код', { exact: true }).fill('vendor_status')
   await page.getByLabel('Название', { exact: true }).fill('Статус поставщика')
   await page.getByLabel('Тип', { exact: true }).selectOption('enum')
-  await page.getByLabel('Варианты enum').fill('active, archived')
-  await page.getByRole('button', { name: 'Добавить атрибут', exact: true }).click()
+  await page.getByLabel('Или inline enum_options', { exact: true }).fill('active, archived')
+  await page.getByRole('button', { name: 'Добавить в черновую версию', exact: true }).click()
   await expect(page.getByText('vendor_status', { exact: true }).first()).toBeVisible()
 
   await page.getByLabel('Код', { exact: true }).fill('target_ref')
   await page.getByLabel('Название', { exact: true }).fill('Связанная сущность')
   await page.getByLabel('Тип', { exact: true }).selectOption('ref')
   await page.getByLabel('Целевые сущности').selectOption([targetEntity])
-  await page.getByRole('button', { name: 'Добавить атрибут', exact: true }).click()
+  await page.getByRole('button', { name: 'Добавить в черновую версию', exact: true }).click()
   await expect(page.getByText('target_ref', { exact: true }).first()).toBeVisible()
 
   await page.getByLabel('Код', { exact: true }).fill('address')
   await page.getByLabel('Название', { exact: true }).fill('Адрес')
   await page.getByLabel('Тип', { exact: true }).selectOption('composed')
   await page.getByLabel('Составной тип').selectOption(composedType)
-  await page.getByRole('button', { name: 'Добавить атрибут', exact: true }).click()
+  await page.getByRole('button', { name: 'Добавить в черновую версию', exact: true }).click()
   await expect(page.getByText('address', { exact: true }).first()).toBeVisible()
 
   await page.getByLabel('Код', { exact: true }).fill('phones')
   await page.getByLabel('Название', { exact: true }).fill('Телефоны')
   await page.getByLabel('Тип', { exact: true }).selectOption('composed')
   await page.getByLabel('Составной тип').selectOption(phoneType)
-  await page.getByLabel('Множественное значение', { exact: true }).check()
-  await page.getByRole('button', { name: 'Добавить атрибут', exact: true }).click()
+  await page.getByLabel('Множественность', { exact: true }).check()
+  await page.getByRole('button', { name: 'Добавить в черновую версию', exact: true }).click()
   await expect(page.getByText('phones', { exact: true }).first()).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('metamodel-draft.png'), fullPage: true })
+  await page.getByRole('button', { name: 'Сохранить', exact: true }).click()
+  await expect(page.getByText('Черновая версия v1 сохранена')).toBeVisible()
 
   await page.getByRole('button', { name: 'Опубликовать', exact: true }).click()
   await expect(page.getByText('Опубликована версия 1')).toBeVisible()
@@ -138,16 +137,16 @@ test('полный сценарий MDM на живом бэкенде', async (
   await expect(page.getByRole('button', { name: 'Создать новую версию', exact: true })).toBeEnabled()
   await expect(page.getByRole('button', { name: 'Создать новую версию', exact: true })).toHaveAttribute('title', 'Создать следующую черновую версию')
   await page.getByRole('tab', { name: 'История версий', exact: true }).click()
-  await expect(page.getByRole('cell', { name: 'v1', exact: true })).toBeVisible()
+  await expect(page.getByRole('cell', { name: 'v1', exact: true }).last()).toBeVisible()
   await page.getByRole('button', { name: 'Показать атрибуты', exact: true }).click()
   await expect(page.getByRole('cell', { name: 'phones Телефоны', exact: true })).toBeVisible()
   const historyAttributes = page.getByRole('table').filter({ has: page.getByRole('cell', { name: 'phones Телефоны', exact: true }) })
-  await expect(historyAttributes.getByRole('columnheader', { name: 'Проверки', exact: true })).toBeVisible()
+  await expect(historyAttributes.getByRole('columnheader', { name: 'Валидация', exact: true })).toBeVisible()
   await expect(historyAttributes.getByRole('columnheader', { name: 'Regex', exact: true })).toHaveCount(0)
   await page.getByRole('tab', { name: 'Текущая схема', exact: true }).click()
 
   await page.getByRole('button', { name: 'Создать новую версию', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'Черновая версия v2', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Черновая версия v2 (не сохранена)', exact: true })).toBeVisible()
   const draftAttributes = page.getByRole('table').filter({
     has: page.getByRole('button', { name: 'Изменить', exact: true }),
   })
@@ -163,24 +162,26 @@ test('полный сценарий MDM на живом бэкенде', async (
   await displayNameRow.getByRole('button', { name: 'Изменить', exact: true }).click()
   await expect(page.getByLabel('Код', { exact: true })).toHaveAttribute('readonly', '')
   await page.getByLabel('Название', { exact: true }).fill('Полное наименование')
-  await page.getByRole('button', { name: 'Сохранить изменения', exact: true }).click()
-  await expect(page.getByText('Атрибут display_name обновлён в черновой версии')).toBeVisible()
+  await page.getByRole('button', { name: 'Применить изменение', exact: true }).click()
+  await expect(page.getByText('Атрибут изменён в черновой версии. Нажмите «Сохранить», чтобы записать в БД.')).toBeVisible()
   await expect(draftAttributes.getByRole('cell', { name: 'display_name Полное наименование', exact: true })).toBeVisible()
   await expect(publishedAttributes.getByRole('cell', { name: 'display_name Наименование', exact: true })).toBeVisible()
   const addressRow = draftAttributes.getByRole('row').filter({
     has: page.getByRole('cell', { name: 'address Адрес', exact: true }),
   })
   await addressRow.getByRole('button', { name: 'Удалить', exact: true }).click()
-  await expect(page.getByText('Атрибут address удалён из черновой версии')).toBeVisible()
+  await expect(page.getByText('Атрибут удалён из черновой версии. Нажмите «Сохранить», чтобы записать в БД.')).toBeVisible()
   await expect(draftAttributes.getByRole('cell', { name: 'address Адрес', exact: true })).toHaveCount(0)
   await expect(publishedAttributes.getByRole('cell', { name: 'address Адрес', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Сохранить', exact: true }).click()
+  await expect(page.getByText('Черновая версия v2 сохранена')).toBeVisible()
   await page.getByRole('button', { name: 'Опубликовать', exact: true }).click()
   await expect(page.getByText('Опубликована версия 2')).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Черновая версия v2', exact: true })).toHaveCount(0)
 
   await page.getByRole('link', { name: 'Запросы', exact: true }).click()
-  await page.getByRole('button', { name: 'JSON', exact: true }).click()
   await page.getByLabel('Сущность', { exact: true }).selectOption(entityCode)
+  await page.getByRole('button', { name: 'JSON', exact: true }).click()
   await page.getByLabel('Attributes JSON', { exact: true }).fill(JSON.stringify(attributes, null, 2))
   await page.getByRole('button', { name: 'Выполнить create-request' }).click()
   await expect(page.getByText('OK_NEW', { exact: true })).toBeVisible()
@@ -207,9 +208,9 @@ test('полный сценарий MDM на живом бэкенде', async (
   // Создание через форму: поля подставляются из опубликованной метамодели.
   await page.getByLabel('Attributes JSON', { exact: true }).fill('{}')
   await page.getByRole('button', { name: 'Форма', exact: true }).click()
-  await page.getByLabel('Внешний идентификатор', { exact: true }).fill('E2E-FORM')
-  await page.getByLabel('Наименование', { exact: true }).fill('Создано через форму')
-  await page.getByLabel('Статус поставщика', { exact: true }).selectOption('active')
+  await page.getByRole('textbox', { name: 'Внешний идентификатор', exact: true }).fill('E2E-FORM')
+  await page.getByRole('textbox', { name: 'Полное наименование', exact: true }).fill('Создано через форму')
+  await page.getByRole('combobox', { name: 'Статус поставщика', exact: true }).selectOption('active')
   await page.getByRole('button', { name: 'Выполнить create-request' }).click()
   await expect(page.getByText('OK_NEW', { exact: true })).toBeVisible()
 
@@ -240,7 +241,7 @@ test('полный сценарий MDM на живом бэкенде', async (
   await page.getByRole('button', { name: 'Сохранить новую версию' }).click()
   await expect(page.getByText('Сохранена версия 3')).toBeVisible()
   await expect(page.getByText('expected_version = 2', { exact: true })).toBeVisible()
-  await expect(page.getByText('будущая', { exact: true })).toBeVisible()
+  await expect(page.getByText('плановая', { exact: true })).toBeVisible()
 
   await page.getByRole('button', { name: 'На момент', exact: true }).click()
   await expect(page.getByText('Выберите дату и время для чтения записи')).toBeVisible()
@@ -260,7 +261,7 @@ test('полный сценарий MDM на живом бэкенде', async (
   await page.getByLabel('Attributes JSON', { exact: true }).fill(JSON.stringify(attributes, null, 2))
   await page.getByLabel('Причина изменения').fill('Срочное изменение после отмены')
   await page.getByRole('button', { name: 'Сохранить новую версию' }).click()
-  await expect(page.getByText('Сохранена версия 3')).toBeVisible()
+  await expect(page.getByText('Сохранена версия 4')).toBeVisible()
   await expect(page.getByText('Срочное наименование', { exact: true }).last()).toBeVisible()
 
   // Изменение и деактивация через раздел «Запросы».
@@ -269,18 +270,18 @@ test('полный сценарий MDM на живом бэкенде', async (
   await page.getByLabel('Сущность', { exact: true }).selectOption(entityCode)
   await page.getByLabel('Golden key', { exact: true }).fill(goldenKey)
   await page.getByRole('button', { name: 'Загрузить', exact: true }).click()
-  await expect(page.getByText('текущая v3', { exact: true })).toBeVisible()
-  await expect(page.getByLabel('Внешний идентификатор', { exact: true })).toHaveValue('E2E001')
-  await page.getByLabel('Полное наименование', { exact: true }).fill('Изменено через запросы')
+  await expect(page.getByText('текущая v4', { exact: true })).toBeVisible()
+  await expect(page.getByRole('textbox', { name: 'Внешний идентификатор', exact: true })).toHaveValue('E2E001')
+  await page.getByRole('textbox', { name: 'Полное наименование', exact: true }).fill('Изменено через запросы')
   await page.getByLabel('Причина изменения', { exact: true }).fill('Изменение через раздел запросов')
   await page.getByRole('button', { name: 'Сохранить новую версию' }).click()
-  await expect(page.getByText('Сохранена версия 4', { exact: true })).toBeVisible()
+  await expect(page.getByText('Сохранена версия 5', { exact: true })).toBeVisible()
 
   await page.getByRole('button', { name: 'Деактивация', exact: true }).click()
   await page.getByLabel('Сущность', { exact: true }).selectOption(entityCode)
   await page.getByLabel('Golden key', { exact: true }).fill(goldenKey)
   await page.getByRole('button', { name: 'Загрузить', exact: true }).click()
-  await expect(page.getByText('текущая v4', { exact: true })).toBeVisible()
+  await expect(page.getByText('текущая v5', { exact: true })).toBeVisible()
   await page.getByLabel('Причина деактивации', { exact: true }).fill('Дубль контрагента')
   await page.getByRole('button', { name: 'Деактивировать запись', exact: true }).click()
   await expect(page.getByText('Запись деактивирована', { exact: true })).toBeVisible()
@@ -325,7 +326,7 @@ test('полный сценарий MDM на живом бэкенде', async (
   expect(httpErrors, 'HTTP-ответы с ошибками').toEqual([
     '422 POST http://localhost:8080/api/records/create-request',
     '422 POST http://localhost:8080/api/records/create-request',
-    `409 PUT http://localhost:8080/api/records/${entityCode}/${goldenKey}`,
+    `409 PATCH http://localhost:8080/api/records/${entityCode}/${goldenKey}`,
   ])
   expect(consoleErrors.filter(message => !/the server responded with a status of (409|422)/.test(message)), 'Ошибки console.error').toEqual([])
   expect(pageErrors, 'Необработанные ошибки страницы').toEqual([])
@@ -484,12 +485,15 @@ test('навигация, заглушки и типы данных на жив�
   await expect(page).toHaveURL(/\/types$/)
   await expect(page.getByRole('heading', { name: 'Типы данных', exact: true })).toBeVisible()
   if (composedTypes.length) {
-    await expect(page.locator('tbody tr')).toHaveCount(composedTypes.length)
+    const typesTable = page.getByRole('table').filter({
+      has: page.getByRole('cell', { name: composedTypes[0].code, exact: true }),
+    })
+    await expect(typesTable.locator('tbody tr')).toHaveCount(composedTypes.length)
     for (const type of composedTypes) {
       await expect(page.getByRole('cell', { name: type.code, exact: true })).toBeVisible()
     }
   } else {
-    await expect(page.getByText('Типы данных не найдены', { exact: true })).toBeVisible()
+    await expect(page.getByText('Структурированные типы не найдены', { exact: true })).toBeVisible()
   }
 
   expect(consoleErrors).toEqual([])

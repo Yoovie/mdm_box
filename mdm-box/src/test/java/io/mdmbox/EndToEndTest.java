@@ -48,8 +48,8 @@ import io.mdmbox.metamodel.generation.GenerationService;
 import io.mdmbox.metamodel.service.ContentPackService;
 import io.mdmbox.metamodel.service.MetamodelService;
 import io.mdmbox.metamodel.service.MetamodelService.AttributeSpec;
+import io.mdmbox.metamodel.service.MetamodelService.AttributeView;
 import io.mdmbox.metamodel.store.MetamodelRepository;
-import io.mdmbox.metamodel.store.MetamodelRepository.AttributeRow;
 import io.mdmbox.records.api.RecordController;
 import io.mdmbox.records.api.StewardController;
 import io.mdmbox.records.service.AttributeMasker;
@@ -257,9 +257,9 @@ class EndToEndTest {
 
         assertEquals(2, metamodelService.createDraft("draft_schema"));
 
-        List<AttributeRow> copied = descriptionAttributes("draft_schema", "draft");
+        List<AttributeView> copied = descriptionAttributes("draft_schema", "draft");
         assertEquals(published, copied.stream().map(this::attributeSpec).toList());
-        assertTrue(copied.stream().noneMatch(AttributeRow::deprecated));
+        assertTrue(copied.stream().noneMatch(AttributeView::deprecated));
         assertEquals(2, metamodelService.publish("draft_schema"));
         assertEquals(published, descriptionAttributes("draft_schema", "published")
                 .stream().map(this::attributeSpec).toList());
@@ -322,7 +322,7 @@ class EndToEndTest {
                 () -> metamodelService.deleteAttribute("missing_entity", "inn"));
 
         metamodelService.updateAttribute("legal_entity", "inn", update);
-        AttributeRow updated = descriptionAttributes("legal_entity", "draft").stream()
+        AttributeView updated = descriptionAttributes("legal_entity", "draft").stream()
                 .filter(attribute -> attribute.code().equals("inn")).findFirst().orElseThrow();
         assertEquals("ИНН организации", updated.name());
         assertFalse(updated.required());
@@ -337,7 +337,7 @@ class EndToEndTest {
         assertThrows(ApiException.NotFound.class,
                 () -> metamodelService.deleteAttribute("legal_entity", "name_full"));
         assertEquals(List.of("inn"), descriptionAttributes("legal_entity", "draft")
-                .stream().map(AttributeRow::code).toList());
+                .stream().map(AttributeView::code).toList());
         assertEquals(published, descriptionAttributes("legal_entity", "published")
                 .stream().map(this::attributeSpec).toList());
 
@@ -351,8 +351,8 @@ class EndToEndTest {
     @Test
     void generatedNamesFitPostgresLimitAndRemainDistinct() {
         String entityCode = "entity_" + "a".repeat(43);
-        String firstAttribute = "composed_prefix_" + "a".repeat(36);
-        String secondAttribute = "composed_prefix_" + "b".repeat(36);
+        String firstAttribute = "a".repeat(50);
+        String secondAttribute = "a".repeat(49) + "b";
         metamodelService.createEntity(entityCode, "Длинное имя", "flat", "LN");
         metamodelService.addAttribute(entityCode, new AttributeSpec(
                 firstAttribute, "Первый", "string", true, false, true, false, false,
@@ -1733,25 +1733,45 @@ class EndToEndTest {
         createRequestService.handle(new CreateRequest(
                 "erp", "batch-seed", "batch_unique", Map.of("code", "X")));
 
+        jdbc.execute("""
+                CREATE FUNCTION fail_batch_bad() RETURNS trigger AS $$
+                BEGIN
+                  IF NEW.value->>'code' = 'BAD' THEN
+                    RAISE EXCEPTION 'batch row failure';
+                  END IF;
+                  RETURN NEW;
+                END;
+                $$ LANGUAGE plpgsql
+                """);
+        jdbc.execute("""
+                CREATE TRIGGER fail_batch_bad_trigger
+                BEFORE INSERT ON record_version
+                FOR EACH ROW EXECUTE FUNCTION fail_batch_bad()
+                """);
+
         String csv = """
                 code
                 Y
                 X
+                BAD
                 Z
                 """;
         MockMultipartFile file = new MockMultipartFile(
                 "file", "batch.csv", "text/csv", csv.getBytes(StandardCharsets.UTF_8));
 
         var report = csvImportService.importCsv(file, "erp", "batch_unique");
-        assertEquals(3, report.total());
-        assertEquals(2, report.succeeded());
+        assertEquals(4, report.total());
+        assertEquals(3, report.succeeded());
         assertEquals(0, report.pending());
         assertEquals(0, report.rejected());
         assertEquals(1, report.failed());
         assertEquals("OK_NEW", report.rows().get(0).result());
-        assertEquals("ERROR", report.rows().get(1).result());
-        assertTrue(report.rows().get(1).errors().get(0).contains("строка откачена"));
-        assertEquals("OK_NEW", report.rows().get(2).result());
+        assertEquals("OK_EXISTING", report.rows().get(1).result());
+        assertEquals("BU-000001", report.rows().get(1).golden_key());
+        assertEquals("ERROR", report.rows().get(2).result());
+        assertTrue(report.rows().get(2).errors().get(0).contains("строка откачена"));
+        assertTrue(report.rows().get(2).errors().get(0).contains("batch row failure"));
+        assertEquals("OK_NEW", report.rows().get(3).result());
         assertEquals(List.of("X", "Y", "Z"), jdbc.queryForList(
                 """
                 SELECT current.value->>'code'
@@ -3326,12 +3346,12 @@ class EndToEndTest {
     }
 
     @SuppressWarnings("unchecked")
-    private List<AttributeRow> descriptionAttributes(String entityCode, String version) {
+    private List<AttributeView> descriptionAttributes(String entityCode, String version) {
         Map<String, Object> versionData = (Map<String, Object>) metamodelService.describe(entityCode).get(version);
-        return (List<AttributeRow>) versionData.get("attributes");
+        return (List<AttributeView>) versionData.get("attributes");
     }
 
-    private AttributeSpec attributeSpec(AttributeRow attribute) {
+    private AttributeSpec attributeSpec(AttributeView attribute) {
         return new AttributeSpec(attribute.code(), attribute.name(), attribute.dataType(),
                 attribute.required(), attribute.matchKey(), attribute.uniquePerEntity(),
                 attribute.personalData(), attribute.multiple(), attribute.refTargets(),
