@@ -95,7 +95,10 @@ E2E создаёт собственную сущность `ui_vendor_*` и **з
    valid-time (`valid_from`/`valid_to`). `new` — approval ещё не завершён успешно;
    `planned` — утверждена и ждёт `valid_from`; `current` — действует сейчас;
    `expired` — закрыта/замещена; `cancelled` — отменённая planned или отклонённая
-   (rejected) версия с заполненным `cancelled_at`. История и будущие версии легальны,
+   (rejected) версия с заполненным `cancelled_at`. Ошибка активации planned-версии
+   не меняет `status`/`workflow_status`: версия остаётся `approved` + `planned`,
+   фиксируется в `record_version_activation_log` и получает `steward_task`
+   `record_activation_failed` (ADR-041). История и будущие версии легальны,
    интервалы одной записи не пересекаются; отменённая версия сохраняется, а не удаляется.
 5. **Наружу публикуются только действующие утверждённые версии.** Значение по умолчанию:
    `record.status = active` + `record_version.workflow_status = approved` +

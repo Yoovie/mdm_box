@@ -31,7 +31,7 @@ class FlywayMigrationTest {
                     .load();
             var result = flyway.migrate();
             assertTrue(result.success);
-            assertEquals(16, result.migrationsExecuted);
+            assertEquals(17, result.migrationsExecuted);
 
             Set<String> tables = new HashSet<>();
             try (Connection c = ds.getConnection();
@@ -46,7 +46,7 @@ class FlywayMigrationTest {
                     "data_type", "record", "record_version", "record_version_archive",
                     "create_request_log", "create_pending_request", "record_change_request_log",
                     "outbox_event", "generated_object", "dq_rule", "dq_run", "dq_finding",
-                    "steward_task")),
+                    "steward_task", "record_version_activation_log")),
                     "не хватает таблиц: " + tables);
 
             // record / record_version — партиционированные по LIST

@@ -18,6 +18,7 @@ import com.fasterxml.jackson.databind.node.NullNode;
 import io.mdmbox.common.ApiException;
 import io.mdmbox.dq.store.DataQualityRepository;
 import io.mdmbox.metamodel.store.MetamodelRepository.AttributeRow;
+import io.mdmbox.records.store.RecordRepository;
 import io.mdmbox.records.store.StewardTaskRepository;
 import io.mdmbox.records.store.StewardTaskRepository.TaskRow;
 
@@ -35,17 +36,20 @@ public class StewardTaskService {
                            java.time.OffsetDateTime resolvedAt) {}
 
     private static final Set<String> STATUSES = Set.of("open", "resolved", "rejected");
-    private static final Set<String> TASK_TYPES = Set.of("dq_rule_review");
+    private static final Set<String> TASK_TYPES = Set.of(
+            "dq_rule_review", "record_activation_failed");
 
     private final ObjectMapper mapper;
     private final StewardTaskRepository tasks;
     private final DataQualityRepository dqRules;
+    private final RecordRepository records;
 
     public StewardTaskService(ObjectMapper mapper, StewardTaskRepository tasks,
-                              DataQualityRepository dqRules) {
+                              DataQualityRepository dqRules, RecordRepository records) {
         this.mapper = mapper;
         this.tasks = tasks;
         this.dqRules = dqRules;
+        this.records = records;
     }
 
     public List<TaskView> list(String status, String taskType, int limit) {
@@ -82,7 +86,26 @@ public class StewardTaskService {
         if (!tasks.resolve(id, status, author.trim(), resolution, reason.trim())) {
             throw ApiException.conflict("задача уже обработана: " + id);
         }
+        if ("resolved".equals(status) && "record_activation_failed".equals(existing.taskType())) {
+            records.resolveActivationFailure(id);
+        }
         return toView(tasks.find(id).orElseThrow());
+    }
+
+    /** Создаёт задачу стюарду по ошибке активации planned-версии записи. */
+    @Transactional
+    public UUID createActivationFailedTask(String entityCode, String goldenKey,
+                                           int recordVersion, String errorMessage) {
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("golden_key", goldenKey);
+        details.put("record_version", recordVersion);
+        details.put("error_message", errorMessage);
+        try {
+            return tasks.insertActivationFailedTask(entityCode,
+                    mapper.writeValueAsString(details));
+        } catch (Exception e) {
+            throw new ApiException("не удалось создать задачу стюарду: " + e.getMessage());
+        }
     }
 
     /**

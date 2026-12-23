@@ -68,17 +68,21 @@ export function StewardPage() {
         : api.rejectStewardTask(input.id, body)
     },
     onSuccess: task => {
-      setNotice(task.status === 'resolved' ? `Задача ${task.rule_code || task.id} отмечена решённой` : `Задача ${task.rule_code || task.id} отклонена`)
+      const label = task.rule_code || task.task_type || task.id
+      setNotice(task.status === 'resolved' ? `Задача ${label} отмечена решённой` : `Задача ${label} отклонена`)
       setError(''); setReason('')
       void queryClient.invalidateQueries({ queryKey: ['steward-tasks'] })
       void queryClient.invalidateQueries({ queryKey: ['dq-rules'] })
+      void queryClient.invalidateQueries({ queryKey: ['records'] })
+      void queryClient.invalidateQueries({ queryKey: ['record-current'] })
+      void queryClient.invalidateQueries({ queryKey: ['outbox'] })
     },
     onError: err => { setError(errorText(err)); setNotice('') },
   })
 
   const rows = list.data ?? []
   const taskRows = tasks.data ?? []
-  return <><PageHeader title="Стюард" description="Очередь PENDING-заявок create-request и задачи по DQ-правилам" />
+  return <><PageHeader title="Стюард" description="Очередь PENDING-заявок create-request и задачи стюарду" />
     <div className="space-y-5 p-6">
       {error && <ErrorAlert>{error}</ErrorAlert>}
       {notice && <SuccessAlert>{notice}</SuccessAlert>}
@@ -144,18 +148,19 @@ export function StewardPage() {
       </Panel>
 
       <Panel>
-        <PanelHeader><PanelTitle>Задачи DQ</PanelTitle><PanelDescription>Проверки правил после изменения метамодели · показано: {taskRows.length}</PanelDescription></PanelHeader>
+        <PanelHeader><PanelTitle>Задачи стюарду</PanelTitle><PanelDescription>Проверки DQ после изменения метамодели и ошибки активации записей · показано: {taskRows.length}</PanelDescription></PanelHeader>
         <PanelContent className="p-0">
           {tasks.isLoading ? <div className="p-4"><Loading label="Загрузка задач…" /></div>
             : tasks.error ? <div className="p-4"><ErrorAlert>{errorText(tasks.error)}</ErrorAlert></div>
               : !taskRows.length ? <div className="p-4"><Empty>Задач нет</Empty></div>
                 : <div className="overflow-x-auto"><Table>
                   <TableHeader><TableRow>
-                    <TableHead>Создана</TableHead><TableHead>Сущность</TableHead><TableHead>Правило</TableHead>
+                    <TableHead>Создана</TableHead><TableHead>Тип</TableHead><TableHead>Сущность</TableHead><TableHead>Правило</TableHead>
                     <TableHead>Атрибут</TableHead><TableHead>Изменение</TableHead><TableHead>Статус</TableHead><TableHead>Действия</TableHead>
                   </TableRow></TableHeader>
                   <TableBody>{taskRows.map(task => <TableRow key={task.id}>
                     <TableCell className="whitespace-nowrap text-xs">{formatDate(task.created_at)}</TableCell>
+                    <TableCell className="mono text-xs">{task.task_type}</TableCell>
                     <TableCell className="mono text-xs">{task.entity_code}</TableCell>
                     <TableCell className="mono text-xs">{task.rule_code || '—'}</TableCell>
                     <TableCell className="mono text-xs">{task.attribute_code || '—'}</TableCell>

@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
+import java.util.UUID;
 
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
@@ -247,6 +248,12 @@ public class RecordRepository {
                 JOIN entity e ON e.id = r.entity_id
                 JOIN entity_version ev ON ev.id = rv.entity_version_id
                 WHERE r.status = 'active' AND rv.valid_from <= now()
+                  AND NOT EXISTS (
+                      SELECT 1 FROM record_version_activation_log log
+                      WHERE log.entity_id = rv.entity_id
+                        AND log.record_version_id = rv.id
+                        AND log.resolved_at IS NULL
+                  )
                 ORDER BY r.entity_id, r.id, rv.version
                 LIMIT ?
                 FOR UPDATE OF r SKIP LOCKED
@@ -259,6 +266,43 @@ public class RecordRepository {
                         ApiDates.iso(rs.getString("valid_to")),
                         rs.getString("source_system"), rs.getString("correlation_id")),
                 limit);
+    }
+
+    /**
+     * Фиксирует ошибку активации planned-версии. Если незакрытая ошибка уже есть,
+     * возвращает пустой Optional (повторная задача не создаётся).
+     */
+    public Optional<Long> insertActivationFailure(long entityId, long recordVersionId,
+                                                  String errorMessage) {
+        List<Long> ids = jdbc.query(
+                """
+                INSERT INTO record_version_activation_log
+                    (entity_id, record_version_id, error_message)
+                VALUES (?, ?, ?)
+                ON CONFLICT (entity_id, record_version_id) WHERE resolved_at IS NULL
+                DO NOTHING
+                RETURNING id
+                """,
+                (rs, n) -> rs.getLong("id"),
+                entityId, recordVersionId, errorMessage);
+        return ids.stream().findFirst();
+    }
+
+    public void linkActivationFailureTask(long logId, UUID taskId) {
+        jdbc.update(
+                "UPDATE record_version_activation_log SET task_id = ? WHERE id = ?",
+                taskId, logId);
+    }
+
+    /** Закрывает незакрытую ошибку активации после решения стюарда «Решено». */
+    public boolean resolveActivationFailure(UUID taskId) {
+        return jdbc.update(
+                """
+                UPDATE record_version_activation_log
+                SET resolved_at = now()
+                WHERE task_id = ? AND resolved_at IS NULL
+                """,
+                taskId) > 0;
     }
 
     public List<RecordListRow> findRecords(long entityId, int limit, Long cursor, String status,

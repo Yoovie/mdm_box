@@ -29,6 +29,7 @@ import io.mdmbox.metamodel.service.ContentPackService;
 import io.mdmbox.metamodel.service.MetamodelService;
 import io.mdmbox.metamodel.store.MetamodelRepository;
 import io.mdmbox.records.service.StewardTaskService;
+import io.mdmbox.records.store.RecordRepository;
 import io.mdmbox.records.store.StewardTaskRepository;
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
 
@@ -43,7 +44,8 @@ class ContentPackTest {
             ObjectMapper mapper = new ObjectMapper();
             MetamodelRepository repository = new MetamodelRepository(jdbc);
             StewardTaskService stewardTasks = new StewardTaskService(mapper,
-                    new StewardTaskRepository(jdbc), new DataQualityRepository(jdbc));
+                    new StewardTaskRepository(jdbc), new DataQualityRepository(jdbc),
+                    new RecordRepository(jdbc));
             MetamodelService metamodel = new MetamodelService(
                     repository, new GenerationService(jdbc), mapper, stewardTasks);
             ContentPackService contentPacks = new ContentPackService(metamodel, repository, mapper);

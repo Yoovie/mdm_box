@@ -58,6 +58,16 @@ public class StewardTaskRepository {
                 UUID.class, entityCode, attributeCode, ruleCode, details);
     }
 
+    public UUID insertActivationFailedTask(String entityCode, String details) {
+        return jdbc.queryForObject(
+                """
+                INSERT INTO steward_task (task_type, entity_code, details)
+                VALUES ('record_activation_failed', ?, ?::jsonb)
+                RETURNING id
+                """,
+                UUID.class, entityCode, details);
+    }
+
     public List<TaskRow> list(String status, String taskType, int limit) {
         StringBuilder sql = new StringBuilder(
                 "SELECT " + COLUMNS + " FROM steward_task WHERE 1 = 1");

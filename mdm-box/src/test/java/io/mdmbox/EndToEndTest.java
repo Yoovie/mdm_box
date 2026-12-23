@@ -16,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -127,7 +128,7 @@ class EndToEndTest {
         outboxController = new OutboxController(jdbc, mapper, metamodelRepo, masker);
         DataQualityRepository dataQualityRepository = new DataQualityRepository(jdbc);
         stewardTasks = new StewardTaskRepository(jdbc);
-        stewardTaskService = new StewardTaskService(mapper, stewardTasks, dataQualityRepository);
+        stewardTaskService = new StewardTaskService(mapper, stewardTasks, dataQualityRepository, records);
         metamodelService = new MetamodelService(metamodelRepo, new GenerationService(jdbc), mapper,
                 stewardTaskService);
         contentPackService = new ContentPackService(metamodelService, metamodelRepo, mapper);
@@ -152,7 +153,7 @@ class EndToEndTest {
         dataQualityService = new DataQualityService(mapper, dataQualityRepository,
                 metamodelRepo, records, transactions.getTransactionManager(), 1000, 1000);
         activationService = new RecordActivationService(
-                mapper, records, outbox, transactions.getTransactionManager());
+                mapper, records, outbox, stewardTaskService, transactions.getTransactionManager());
         recordController = new RecordController(
                 createRequestService, updateRecordService, deactivationService, records, metamodelRepo,
                 masker, mapper);
@@ -2302,6 +2303,103 @@ class EndToEndTest {
         var rejected = recordController.versions("legal_entity", "LE-000001").get(0);
         assertEquals("rejected", rejected.workflow_status());
         assertEquals("cancelled", rejected.status());
+    }
+
+    @Test
+    void activationQuarantinesBrokenVersionCreatesStewardTaskAndRetriesAfterResolve() throws Exception {
+        createRequestService.handle(new CreateRequest(
+                "erp", "act-seed-1", "legal_entity",
+                Map.of("inn", "7707083893", "name_full", "Первая")));
+        createRequestService.handle(new CreateRequest(
+                "erp", "act-seed-2", "legal_entity",
+                Map.of("inn", "7801000005", "name_full", "Вторая")));
+        String future = OffsetDateTime.now().plusDays(1).toString();
+        transactions.executeWithoutResult(status -> updateRecordService.handle(
+                "legal_entity", "LE-000001", new UpdateRequest(
+                        1, "erp", "act-future-1", "steward", "плановая 1", future,
+                        Map.of("inn", "7707083893", "name_full", "Первая будущая"))));
+        transactions.executeWithoutResult(status -> updateRecordService.handle(
+                "legal_entity", "LE-000002", new UpdateRequest(
+                        1, "erp", "act-future-2", "steward", "плановая 2", future,
+                        Map.of("inn", "7801000005", "name_full", "Вторая будущая"))));
+        Long firstRecordId = jdbc.queryForObject(
+                "SELECT id FROM record WHERE entity_id = 1 AND golden_key = 'LE-000001'",
+                Long.class);
+        Long secondRecordId = jdbc.queryForObject(
+                "SELECT id FROM record WHERE entity_id = 1 AND golden_key = 'LE-000002'",
+                Long.class);
+        jdbc.update("""
+                UPDATE record_version
+                SET valid_from = now() - interval '1 minute'
+                WHERE entity_id = 1 AND version = 2 AND record_id IN (?, ?)
+                """, firstRecordId, secondRecordId);
+        // Имитируем повреждённый снапшот planned-версии первой записи.
+        jdbc.update("""
+                UPDATE record_version
+                SET value = '[]'::jsonb
+                WHERE entity_id = 1 AND record_id = ? AND version = 2
+                """, firstRecordId);
+
+        assertEquals(1, activationService.activateDueVersions());
+
+        var first = records.findByGoldenKey(1L, "LE-000001").orElseThrow();
+        var second = records.findByGoldenKey(1L, "LE-000002").orElseThrow();
+        assertEquals(1, records.findCurrentVersion(first).orElseThrow().version());
+        assertEquals(2, records.findCurrentVersion(second).orElseThrow().version());
+        assertEquals(1, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM outbox_event WHERE event_type = 'Updated'", Integer.class));
+        assertTrue(jdbc.queryForObject(
+                "SELECT payload::text FROM outbox_event WHERE event_type = 'Updated'",
+                String.class).contains("Вторая будущая"));
+
+        Map<String, Object> failure = jdbc.queryForMap(
+                "SELECT * FROM record_version_activation_log");
+        assertTrue(failure.get("error_message").toString().contains("битый jsonb"));
+        assertNull(failure.get("resolved_at"));
+        UUID taskId = jdbc.queryForObject(
+                "SELECT task_id FROM record_version_activation_log", UUID.class);
+        assertNotNull(taskId);
+        Map<String, Object> task = jdbc.queryForMap(
+                "SELECT * FROM steward_task WHERE id = ?", taskId);
+        assertEquals("record_activation_failed", task.get("task_type"));
+        assertEquals("legal_entity", task.get("entity_code"));
+        assertEquals("open", task.get("status"));
+        JsonNode details = mapper.readTree(task.get("details").toString());
+        assertEquals("LE-000001", details.get("golden_key").asText());
+        assertEquals(2, details.get("record_version").asInt());
+        assertTrue(details.get("error_message").asText().contains("битый jsonb"));
+        assertEquals(1, stewardTaskService.list(
+                "open", "record_activation_failed", 10).size());
+
+        // Отмеченная версия исключена из выборки, дубли задач и лога не создаются.
+        assertEquals(0, activationService.activateDueVersions());
+        assertEquals(1, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM record_version_activation_log", Integer.class));
+        assertEquals(1, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM steward_task WHERE task_type = 'record_activation_failed'",
+                Integer.class));
+        assertEquals(1, records.findCurrentVersion(
+                records.findByGoldenKey(1L, "LE-000001").orElseThrow()).orElseThrow().version());
+
+        // Исправляем данные и решаем задачу: маркер снимается, следующий тик активирует версию.
+        jdbc.update("""
+                UPDATE record_version
+                SET value = ?::jsonb
+                WHERE entity_id = 1 AND record_id = ? AND version = 2
+                """, "{\"inn\":\"7707083893\",\"name_full\":\"Первая исправленная\"}",
+                firstRecordId);
+        var resolvedTask = transactions.execute(status ->
+                stewardTaskService.resolve(taskId, "steward", "данные исправлены"));
+        assertEquals("resolved", resolvedTask.status());
+        assertNotNull(jdbc.queryForObject(
+                "SELECT resolved_at FROM record_version_activation_log WHERE task_id = ?",
+                OffsetDateTime.class, taskId));
+        assertEquals(1, activationService.activateDueVersions());
+        first = records.findByGoldenKey(1L, "LE-000001").orElseThrow();
+        assertTrue(records.findCurrentVersion(first).orElseThrow().value()
+                .contains("Первая исправленная"));
+        assertEquals(2, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM outbox_event WHERE event_type = 'Updated'", Integer.class));
     }
 
     @Test
