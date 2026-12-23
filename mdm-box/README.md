@@ -78,7 +78,9 @@ curl -X DELETE localhost:8080/api/metamodel/entities/legal_entity/draft/attribut
 значение скрывается целиком, `partial` — скрываются только перечисленные в `masking_fields`
 поля составного типа (`data_type: composed`). Политика «Частичное» допустима только для
 `composed`, а список полей сверяется с выбранным `composed_type`. Маскирование применяется
-при чтении записей через API (`***`); в БД и в outbox значения остаются полными по ADR-007.
+при чтении записей через API (`***`); в БД и в сохранённом `outbox_event.payload` значения
+остаются полными по ADR-007. HTTP-проекции `/api/outbox` и `/api/steward/pending-requests`
+также маскируют `attributes` (ADR-040).
 
 `match_key` и `unique_per_entity` допустимы только для скалярных атрибутов с
 `multiple=false` (не для `composed`). Попытка добавить или сохранить draft-атрибут
@@ -186,7 +188,9 @@ curl -X POST localhost:8080/api/steward/pending-requests/<id>/reject \
   -d '{"author":"steward","reason":"дубль не подтверждён"}'
 ```
 
-`author` и `reason` обязательны. `replace-key` создаёт новую версию архивной записи
+`author` и `reason` обязательны. В HTTP-ответах очередь маскирует `attributes` по текущей
+published-схеме сущности; в `create_pending_request.attributes` сохраняется полный JSON для
+последующих решений стюарда. `replace-key` создаёт новую версию архивной записи
 (старая `current → expired`, запись остаётся `archived`, событие `Updated`), затем
 создаёт новую активную запись по исходным атрибутам заявки (`Created`). Повторное
 решение по уже обработанной заявке возвращает 409. `unique_per_entity` действует
@@ -385,7 +389,10 @@ curl localhost:8080/api/records/legal_entity/LE-000001/versions
 
 6. **События** Created/Updated/Deactivated лежат в `outbox_event` (конверт по ADR-007).
 Payload всегда содержит полный снапшот: `golden_key`, `record_version`, `entity_version`,
-`record_status`, `valid_from`, `valid_to`, `attributes`. Конверт также несёт
+`record_status`, `valid_from`, `valid_to`, `attributes`. В БД `outbox_event.payload` остаётся
+полным для будущего релея; HTTP-лента `/api/outbox` маскирует `payload.attributes` по схеме
+версии метамодели события (`entity_type` + `entity_version`) и при отсутствии схемы не отдаёт
+сырые `attributes`. Конверт также несёт
 `record_version` (версия записи, монотонна по golden key) и `entity_version` (версия
 метамодели-штампа); внутренние `id` наружу не отдаются. В новых событиях `valid_from`/
 `valid_to` — ISO-8601, открытый `valid_to` — `null`; старые payload со строкой

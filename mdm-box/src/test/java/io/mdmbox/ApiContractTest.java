@@ -72,7 +72,6 @@ import io.mdmbox.records.store.RecordRepository;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
-import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 class ApiContractTest {
 
@@ -113,7 +112,8 @@ class ApiContractTest {
                 createRequests, updateRecords, deactivations, recordRepository,
                 metamodelRepository, new AttributeMasker(mapper), mapper)).setMessageConverters(converter).build();
         stewardMvc = MockMvcBuilders.standaloneSetup(
-                new StewardController(steward)).setMessageConverters(converter).build();
+                new StewardController(steward, metamodelRepository, new AttributeMasker(mapper), mapper))
+                .setMessageConverters(converter).build();
         stewardTaskMvc = MockMvcBuilders.standaloneSetup(
                 new StewardTaskController(stewardTaskService)).setMessageConverters(converter).build();
         metamodelMvc = MockMvcBuilders.standaloneSetup(
@@ -224,6 +224,11 @@ class ApiContractTest {
     @Test
     void stewardPendingRequestsUseSnakeCaseAndDecisions() throws Exception {
         OffsetDateTime now = OffsetDateTime.now();
+        when(metamodelRepository.findEntityByCode("legal_entity")).thenReturn(Optional.of(
+                new EntityRow(1L, "legal_entity", "Юридическое лицо", "flat", "LE", "active")));
+        when(metamodelRepository.findPublished(1L)).thenReturn(Optional.of(
+                new MetamodelRepository.VersionRow(5L, 1L, 1, "published", now)));
+        when(metamodelRepository.attributesOf(5L)).thenReturn(List.of());
         UUID id = UUID.randomUUID();
         PendingRequestRow pending = new PendingRequestRow(id, "erp", "req-1", "legal_entity",
                 "{\"inn\":\"7707083893\"}", "LE-000001", "inn", "pending", null, null,

@@ -283,6 +283,19 @@ public class MetamodelRepository {
         return rows.stream().findFirst();
     }
 
+    /** Внутренний id версии метамодели по коду сущности и номеру версии (для маскирования ленты). */
+    public Optional<Long> findVersionId(String entityCode, int version) {
+        List<Long> ids = jdbc.query(
+                """
+                SELECT ev.id
+                FROM entity_version ev
+                JOIN entity e ON e.id = ev.entity_id
+                WHERE e.code = ? AND ev.version = ?
+                """,
+                (rs, n) -> rs.getLong("id"), entityCode, version);
+        return ids.stream().findFirst();
+    }
+
     public void markPublished(long versionId) {
         jdbc.update(
                 "UPDATE entity_version SET status = 'published', published_at = now() WHERE id = ?",

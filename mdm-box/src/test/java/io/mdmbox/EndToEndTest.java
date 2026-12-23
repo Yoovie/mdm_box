@@ -50,6 +50,7 @@ import io.mdmbox.metamodel.service.MetamodelService.AttributeSpec;
 import io.mdmbox.metamodel.store.MetamodelRepository;
 import io.mdmbox.metamodel.store.MetamodelRepository.AttributeRow;
 import io.mdmbox.records.api.RecordController;
+import io.mdmbox.records.api.StewardController;
 import io.mdmbox.records.service.AttributeMasker;
 import io.mdmbox.records.service.CreateRequestService;
 import io.mdmbox.dq.service.DataQualityService;
@@ -99,6 +100,7 @@ class EndToEndTest {
     private RecordValidator validator;
     private OutboxController outboxController;
     private RecordController recordController;
+    private StewardController stewardController;
     private RecordRepository records;
     private JdbcTemplate jdbc;
     private TransactionTemplate transactions;
@@ -121,7 +123,8 @@ class EndToEndTest {
         MetamodelRepository metamodelRepo = new MetamodelRepository(jdbc);
         records = new RecordRepository(jdbc);
         OutboxService outbox = new OutboxService(jdbc, mapper);
-        outboxController = new OutboxController(jdbc, mapper);
+        AttributeMasker masker = new AttributeMasker(mapper);
+        outboxController = new OutboxController(jdbc, mapper, metamodelRepo, masker);
         DataQualityRepository dataQualityRepository = new DataQualityRepository(jdbc);
         stewardTasks = new StewardTaskRepository(jdbc);
         stewardTaskService = new StewardTaskService(mapper, stewardTasks, dataQualityRepository);
@@ -141,17 +144,18 @@ class EndToEndTest {
         pendingRequests = new PendingRequestRepository(jdbc);
         stewardService = new StewardService(mapper, metamodelRepo, records, outbox, validator,
                 readMaskGuard, createRequestService, pendingRequests);
+        stewardController = new StewardController(stewardService, metamodelRepo, masker, mapper);
         csvDeactivationService = new CsvDeactivationService(mapper, jdbc, metamodelRepo, records,
                 deactivationService, transactions.getTransactionManager());
         recordExportService = new RecordExportService(mapper, metamodelRepo, records,
-                new AttributeMasker(mapper), 1000);
+                masker, 1000);
         dataQualityService = new DataQualityService(mapper, dataQualityRepository,
                 metamodelRepo, records, transactions.getTransactionManager(), 1000, 1000);
         activationService = new RecordActivationService(
                 mapper, records, outbox, transactions.getTransactionManager());
         recordController = new RecordController(
                 createRequestService, updateRecordService, deactivationService, records, metamodelRepo,
-                new AttributeMasker(mapper), mapper);
+                masker, mapper);
 
         // Сущность legal_entity: ИНН — match key + unique + regex
         metamodelService.createEntity("legal_entity", "Юридическое лицо", "flat", "LE");
@@ -838,6 +842,18 @@ class EndToEndTest {
         var versions = recordController.versions("masked_person", created.golden_key());
         assertEquals("***", versions.get(0).attributes().get("full_name").asText());
 
+        // HTTP-лента outbox маскирует attributes по версии метамодели события,
+        // а сохранённый payload в БД остаётся полным.
+        var events = outboxController.list("masked_person", 10);
+        assertEquals(1, events.size());
+        JsonNode outboxAttributes = events.get(0).payload().get("attributes");
+        assertEquals("***", outboxAttributes.get("full_name").asText());
+        assertEquals("***", outboxAttributes.get("address").get("street").asText());
+        assertEquals("Иркутск", outboxAttributes.get("address").get("city").asText());
+        assertTrue(jdbc.queryForObject(
+                "SELECT payload::text FROM outbox_event WHERE entity_type = 'masked_person'",
+                String.class).contains("Иванов Иван"));
+
         // Частичное маскирование допустимо только для composed и только по полям типа.
         metamodelService.createDraft("masked_person");
         assertThrows(ApiException.class, () -> metamodelService.addAttribute("masked_person",
@@ -978,6 +994,47 @@ class EndToEndTest {
         assertEquals(1, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM record_version WHERE entity_id = "
                         + "(SELECT id FROM entity WHERE code = 'mask_key')", Integer.class));
+    }
+
+    @Test
+    void pendingRequestHttpProjectionMasksAttributesWhileDbKeepsFull() throws Exception {
+        metamodelService.createEntity("pending_mask", "Маска очереди", "flat", "PM");
+        metamodelService.addAttribute("pending_mask", new AttributeSpec(
+                "inn", "ИНН", "string", true, true, false, false, false,
+                null, null, null, null, null));
+        metamodelService.addAttribute("pending_mask", new AttributeSpec(
+                "full_name", "ФИО", "string", false, false, false, false, false,
+                null, null, null, null, null, "full", null));
+        metamodelService.publish("pending_mask");
+
+        createRequestService.handle(new CreateRequest(
+                "erp", "pm-1", "pending_mask", Map.of("inn", "7707083893", "full_name", "Иванов Иван")));
+        transactions.executeWithoutResult(status -> deactivationService.handle(
+                "pending_mask", "PM-000001",
+                new DeactivationService.DeactivateRequest("erp", "pm-arch", "steward", "архив")));
+        var pendingResponse = createRequestService.handle(new CreateRequest(
+                "erp", "pm-2", "pending_mask",
+                Map.of("inn", "7707083893", "full_name", "Петров Пётр")));
+        assertEquals("PENDING", pendingResponse.result());
+
+        assertTrue(jdbc.queryForObject(
+                "SELECT attributes::text FROM create_pending_request WHERE entity_code = 'pending_mask'",
+                String.class).contains("Петров Пётр"));
+        var raw = pendingRequests.list("pending", 100).get(0);
+        assertTrue(raw.attributes().contains("Петров Пётр"));
+
+        var list = stewardController.list("pending", 100);
+        assertEquals(1, list.size());
+        JsonNode masked = mapper.readTree(list.get(0).attributes());
+        assertEquals("7707083893", masked.get("inn").asText());
+        assertEquals("***", masked.get("full_name").asText());
+
+        var resolved = transactions.execute(status -> stewardController.reactivate(
+                list.get(0).id(), new StewardController.DecisionRequest("steward", "подтверждено")));
+        JsonNode decisionMasked = mapper.readTree(resolved.attributes());
+        assertEquals("***", decisionMasked.get("full_name").asText());
+        assertEquals("resolved", resolved.status());
+        assertEquals("reactivated", resolved.resolution());
     }
 
     @Test

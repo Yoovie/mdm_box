@@ -2,7 +2,10 @@ package io.mdmbox.integration.outbox;
 
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -11,8 +14,12 @@ import org.springframework.web.bind.annotation.RestController;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import io.mdmbox.common.ApiException;
+import io.mdmbox.metamodel.store.MetamodelRepository;
+import io.mdmbox.metamodel.store.MetamodelRepository.AttributeRow;
+import io.mdmbox.records.service.AttributeMasker;
 
 @RestController
 public class OutboxController {
@@ -25,10 +32,15 @@ public class OutboxController {
 
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;
+    private final MetamodelRepository metamodel;
+    private final AttributeMasker masker;
 
-    public OutboxController(JdbcTemplate jdbc, ObjectMapper mapper) {
+    public OutboxController(JdbcTemplate jdbc, ObjectMapper mapper,
+                            MetamodelRepository metamodel, AttributeMasker masker) {
         this.jdbc = jdbc;
         this.mapper = mapper;
+        this.metamodel = metamodel;
+        this.masker = masker;
     }
 
     @GetMapping("/api/outbox")
@@ -48,13 +60,19 @@ public class OutboxController {
             args.add(entity);
         }
         args.add(effectiveLimit);
-        return jdbc.query(sql, (rs, n) -> new OutboxEventView(
-                rs.getString("message_id"), rs.getString("event_type"), rs.getString("entity_type"),
-                rs.getString("entity_key"), rs.getObject("record_version", Integer.class),
-                rs.getInt("entity_version"), rs.getString("source_system"),
-                rs.getString("correlation_id"), rs.getInt("schema_version"),
-                payload(rs.getString("payload")), rs.getObject("occurred_at", OffsetDateTime.class),
-                rs.getObject("published_at", OffsetDateTime.class)), args.toArray());
+        Map<String, Optional<List<AttributeRow>>> schemas = new HashMap<>();
+        return jdbc.query(sql, (rs, n) -> {
+            String entityType = rs.getString("entity_type");
+            int entityVersion = rs.getInt("entity_version");
+            return new OutboxEventView(
+                    rs.getString("message_id"), rs.getString("event_type"), entityType,
+                    rs.getString("entity_key"), rs.getObject("record_version", Integer.class),
+                    entityVersion, rs.getString("source_system"),
+                    rs.getString("correlation_id"), rs.getInt("schema_version"),
+                    maskedPayload(payload(rs.getString("payload")), entityType, entityVersion, schemas),
+                    rs.getObject("occurred_at", OffsetDateTime.class),
+                    rs.getObject("published_at", OffsetDateTime.class));
+        }, args.toArray());
     }
 
     private JsonNode payload(String value) {
@@ -63,5 +81,26 @@ public class OutboxController {
         } catch (Exception e) {
             throw new ApiException("битый jsonb в outbox_event");
         }
+    }
+
+    private JsonNode maskedPayload(JsonNode payload, String entityType, int entityVersion,
+                                   Map<String, Optional<List<AttributeRow>>> schemas) {
+        if (payload == null || !payload.isObject() || !payload.has("attributes")) {
+            return payload;
+        }
+        JsonNode attributes = payload.get("attributes");
+        if (attributes == null || attributes.isNull()) {
+            return payload;
+        }
+        ObjectNode result = ((ObjectNode) payload).deepCopy();
+        Optional<List<AttributeRow>> schema = schemas.computeIfAbsent(
+                entityType + "#" + entityVersion,
+                key -> metamodel.findVersionId(entityType, entityVersion).map(metamodel::attributesOf));
+        if (schema.isEmpty() || !attributes.isObject()) {
+            result.putNull("attributes");
+            return result;
+        }
+        result.set("attributes", masker.mask(attributes, schema.get()));
+        return result;
     }
 }

@@ -155,6 +155,8 @@ E2E создаёт собственную сущность `ui_vendor_*` и **з
   - `422` — `REJECTED` и ошибки валидации атрибутов записи.
 - Системные даты API/outbox/CSV — ISO-8601; открытый `valid_to` — `null` в JSON
   (в БД `'infinity'`, в CSV пустая ячейка), UI показывает `∞` (ADR-038).
+- HTTP-проекции `/api/outbox` и `/api/steward/pending-requests` маскируют `attributes`;
+  в БД `outbox_event.payload` и `create_pending_request.attributes` остаются полными (ADR-040).
 - Все JSON-запросы и ответы — `snake_case` через глобальную Jackson naming strategy
   (`request_source_system`, `request_id`, `entity_code`, `data_type`, `key_prefix`).
   В request-контрактах, журналах запросов, CSV и очереди PENDING используются
