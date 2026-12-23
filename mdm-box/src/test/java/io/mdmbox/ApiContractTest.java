@@ -1,5 +1,6 @@
 package io.mdmbox;
 
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -28,6 +29,7 @@ import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
 import org.springframework.test.web.servlet.MockMvc;
@@ -37,6 +39,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.PropertyNamingStrategies;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 
+import io.mdmbox.common.ApiErrorHandler;
 import io.mdmbox.common.ApiException;
 import io.mdmbox.dq.api.DataQualityController;
 import io.mdmbox.dq.service.DataQualityService;
@@ -66,6 +69,10 @@ import io.mdmbox.records.service.UpdateRecordService;
 import io.mdmbox.records.service.UpdateRecordService.UpdateResponse;
 import io.mdmbox.records.store.PendingRequestRepository.PendingRequestRow;
 import io.mdmbox.records.store.RecordRepository;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 class ApiContractTest {
 
@@ -115,6 +122,32 @@ class ApiContractTest {
                 new RecordExportController(exports)).build();
         checksMvc = MockMvcBuilders.standaloneSetup(
                 new DataQualityController(checks)).setMessageConverters(converter).build();
+    }
+
+    @Test
+    void unknownApiEndpointReturnsFriendlyRussian404() throws Exception {
+        ObjectMapper mapper = new ObjectMapper()
+                .setPropertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE)
+                .registerModule(new JavaTimeModule());
+        MockMvc missingMvc = MockMvcBuilders.standaloneSetup(new MissingEndpointProbe())
+                .setControllerAdvice(new ApiErrorHandler())
+                .setMessageConverters(new MappingJackson2HttpMessageConverter(mapper))
+                .build();
+        missingMvc.perform(get("/api/steward/pending-requests"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.status").value(404))
+                .andExpect(jsonPath("$.error").value("Not Found"))
+                .andExpect(jsonPath("$.message").value(containsString("API-метод не найден")))
+                .andExpect(jsonPath("$.message").value(containsString("перезапустите")))
+                .andExpect(jsonPath("$.path").value("/api/steward/pending-requests"));
+    }
+
+    @RestController
+    static class MissingEndpointProbe {
+        @GetMapping("/api/steward/pending-requests")
+        public void missing() throws NoResourceFoundException {
+            throw new NoResourceFoundException(HttpMethod.GET, "api/steward/pending-requests");
+        }
     }
 
     @Test

@@ -13,6 +13,7 @@ import java.util.regex.Pattern;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
+import io.mdmbox.common.ApiException;
 import io.mdmbox.metamodel.store.MetamodelRepository.AttributeRow;
 
 /**
@@ -109,14 +110,33 @@ public class GenerationService {
             } else {
                 continue;
             }
-            String index = objectName(prefix + code + "_" + attr.code());
+            String index = objectName(prefix + entityId + "_" + attr.code());
             currentIndexes.add(index);
+            String existingTable = indexTable(index);
+            if (existingTable != null) {
+                if (!existingTable.equals(versionTable)) {
+                    throw ApiException.conflict("имя индекса " + index
+                            + " уже занято таблицей " + existingTable);
+                }
+                register(entityId, entityVersionId, "index", index);
+                continue;
+            }
             String expr = "(value->>'%s')".formatted(attr.code());
             jdbc.execute("CREATE %sINDEX IF NOT EXISTS %s ON %s (%s) WHERE status = 'current' AND workflow_status = 'approved' AND record_active"
                     .formatted(unique ? "UNIQUE " : "", index, versionTable, expr));
             register(entityId, entityVersionId, "index", index);
         }
-        removeObsoleteIndexes(entityId, currentIndexes);
+        removeObsoleteIndexes(entityId, versionTable, currentIndexes);
+    }
+
+    private String indexTable(String indexName) {
+        List<String> tables = jdbc.queryForList(
+                """
+                SELECT tablename FROM pg_indexes
+                WHERE schemaname = current_schema() AND indexname = ?
+                """,
+                String.class, indexName);
+        return tables.isEmpty() ? null : tables.get(0);
     }
 
     private void adoptExistingIndexes(long entityId, long entityVersionId, String versionTable) {
@@ -134,13 +154,15 @@ public class GenerationService {
         }
     }
 
-    private void removeObsoleteIndexes(long entityId, Set<String> currentIndexes) {
+    private void removeObsoleteIndexes(long entityId, String versionTable, Set<String> currentIndexes) {
         List<String> registeredIndexes = jdbc.queryForList(
                 "SELECT object_name FROM generated_object WHERE entity_id = ? AND object_type = 'index'",
                 String.class, entityId);
         for (String index : registeredIndexes) {
             if (!currentIndexes.contains(index)) {
-                jdbc.execute("DROP INDEX IF EXISTS " + index);
+                if (versionTable.equals(indexTable(index))) {
+                    jdbc.execute("DROP INDEX IF EXISTS " + index);
+                }
                 jdbc.update(
                         "DELETE FROM generated_object WHERE entity_id = ? AND object_name = ?",
                         entityId, index);

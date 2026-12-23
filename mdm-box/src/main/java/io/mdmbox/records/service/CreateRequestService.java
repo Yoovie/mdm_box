@@ -1,5 +1,6 @@
 package io.mdmbox.records.service;
 
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -40,16 +41,19 @@ public class CreateRequestService {
     private final RecordRepository records;
     private final OutboxService outbox;
     private final RecordValidator validator;
+    private final ReadMaskGuard readMaskGuard;
 
     public CreateRequestService(JdbcTemplate jdbc, ObjectMapper mapper,
                                 MetamodelRepository metamodel, RecordRepository records,
-                                OutboxService outbox, RecordValidator validator) {
+                                OutboxService outbox, RecordValidator validator,
+                                ReadMaskGuard readMaskGuard) {
         this.jdbc = jdbc;
         this.mapper = mapper;
         this.metamodel = metamodel;
         this.records = records;
         this.outbox = outbox;
         this.validator = validator;
+        this.readMaskGuard = readMaskGuard;
     }
 
     @Transactional
@@ -83,9 +87,11 @@ public class CreateRequestService {
                 .orElseThrow(() -> ApiException.conflict(
                         "у сущности нет опубликованной версии: " + entity.code()));
         List<AttributeRow> schema = metamodel.attributesOf(published.id());
+        Map<String, Object> attributes = RecordAttributesNormalizer.normalize(request.attributes());
 
-        // 2. Валидация по схеме published-версии
-        List<String> errors = validator.validate(schema, request.attributes());
+        // 2. Валидация по схеме published-версии, включая запрет записи маркера маски
+        List<String> errors = new ArrayList<>(readMaskGuard.errors(schema, attributes));
+        errors.addAll(validator.validate(schema, attributes));
         if (!errors.isEmpty()) {
             if (!logResults) {
                 throw ApiException.unprocessable(String.join("; ", errors));
@@ -103,7 +109,7 @@ public class CreateRequestService {
             if (!isKeyCandidate(attr)) {
                 continue;
             }
-            Object candidate = request.attributes().get(attr.code());
+            Object candidate = attributes.get(attr.code());
             if (candidate != null) {
                 records.lockKey(entity.id(), attr.code(), candidate.toString());
             }
@@ -116,7 +122,7 @@ public class CreateRequestService {
             if (!isKeyCandidate(attr)) {
                 continue;
             }
-            Object candidate = request.attributes().get(attr.code());
+            Object candidate = attributes.get(attr.code());
             if (candidate == null) {
                 continue;
             }
@@ -134,7 +140,7 @@ public class CreateRequestService {
             if (!isKeyCandidate(attr)) {
                 continue;
             }
-            Object candidate = request.attributes().get(attr.code());
+            Object candidate = attributes.get(attr.code());
             if (candidate == null) {
                 continue;
             }
@@ -153,7 +159,7 @@ public class CreateRequestService {
             if (!isKeyCandidate(attr)) {
                 continue;
             }
-            Object candidate = request.attributes().get(attr.code());
+            Object candidate = attributes.get(attr.code());
             if (candidate == null) {
                 continue;
             }
@@ -166,7 +172,7 @@ public class CreateRequestService {
                 if (!logResults) {
                     throw ApiException.conflict(message);
                 }
-                enqueuePending(request, attr.code(), holder.goldenKey());
+                enqueuePending(request, attributes, attr.code(), holder.goldenKey());
                 List<String> pendingErrors = List.of(message);
                 logResult(request, "PENDING", null, pendingErrors);
                 return new CreateResponse("PENDING", null, pendingErrors);
@@ -179,7 +185,7 @@ public class CreateRequestService {
         String goldenKey = "%s-%06d".formatted(entity.keyPrefix(), seq);
         long recordId = records.insertRecord(entity.id(), goldenKey);
 
-        String valueJson = toJson(request.attributes());
+        String valueJson = toJson(attributes);
         long versionId = records.insertVersion(entity.id(), recordId, published.id(),
                 1, valueJson, request.request_source_system(), "create-request", null,
                 request.request_source_system(), request.request_id(), "approved", "current", true);
@@ -190,7 +196,7 @@ public class CreateRequestService {
         outbox.append("Created", entity.code(), goldenKey, 1, published.version(),
                 request.request_source_system(), request.request_id(),
                 outbox.snapshot(goldenKey, 1, published.version(), "active",
-                        inserted.validFrom(), inserted.validTo(), request.attributes()));
+                        inserted.validFrom(), inserted.validTo(), attributes));
 
         if (logResults) {
             logResult(request, "OK_NEW", goldenKey, null);
@@ -214,7 +220,8 @@ public class CreateRequestService {
         return "archived".equals(holder.recordStatus()) ? " (запись в архиве)" : "";
     }
 
-    private void enqueuePending(CreateRequest request, String attributeCode, String goldenKey) {
+    private void enqueuePending(CreateRequest request, Map<String, Object> attributes,
+                                String attributeCode, String goldenKey) {
         try {
             jdbc.update(
                     """
@@ -225,7 +232,7 @@ public class CreateRequestService {
                     ON CONFLICT (request_source_system, request_id, entity_code) DO NOTHING
                     """,
                     request.request_source_system(), request.request_id(), request.entity_code(),
-                    toJson(request.attributes()), goldenKey, attributeCode);
+                    toJson(attributes), goldenKey, attributeCode);
         } catch (Exception e) {
             throw new ApiException("не удалось поставить запрос в очередь data steward: "
                     + e.getMessage());

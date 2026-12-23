@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
 import org.springframework.stereotype.Service;
@@ -38,15 +39,17 @@ public class UpdateRecordService {
     private final RecordRepository records;
     private final OutboxService outbox;
     private final RecordValidator validator;
+    private final ReadMaskGuard readMaskGuard;
 
     public UpdateRecordService(ObjectMapper mapper, MetamodelRepository metamodel,
                                RecordRepository records, OutboxService outbox,
-                               RecordValidator validator) {
+                               RecordValidator validator, ReadMaskGuard readMaskGuard) {
         this.mapper = mapper;
         this.metamodel = metamodel;
         this.records = records;
         this.outbox = outbox;
         this.validator = validator;
+        this.readMaskGuard = readMaskGuard;
     }
 
     @Transactional
@@ -96,17 +99,17 @@ public class UpdateRecordService {
         List<AttributeRow> schema = metamodel.attributesOf(published.id());
         Map<String, Object> attributes = partial
                 ? patchAttributes(current, goldenKey, request.attributes())
-                : normalizeAttributes(request.attributes());
+                : RecordAttributesNormalizer.normalize(request.attributes());
         if (attributes == null) {
             throw ApiException.unprocessable("attributes не переданы");
         }
-        rejectReadMask(schema, attributes);
-        List<String> errors = validator.validate(schema, attributes);
+        List<String> errors = new ArrayList<>(readMaskGuard.errors(schema, attributes));
+        errors.addAll(validator.validate(schema, attributes));
         if (!errors.isEmpty()) {
             throw ApiException.unprocessable(String.join("; ", errors));
         }
         lockKeyAttributes(entity, schema, attributes);
-        validateUniqueKeys(entity, goldenKey, schema, attributes);
+        validateUniqueKeys(entity, current, goldenKey, schema, attributes);
 
         if (records.hasPendingVersion(entity.id(), record.id(), current.version())) {
             throw ApiException.conflict(
@@ -193,39 +196,7 @@ public class UpdateRecordService {
         } catch (Exception e) {
             throw new ApiException("битый jsonb у записи " + goldenKey);
         }
-        return normalizeAttributes(mergePatch(base, patch));
-    }
-
-    private Map<String, Object> normalizeAttributes(Map<String, Object> attributes) {
-        if (attributes == null) {
-            return null;
-        }
-        return normalizeMap(attributes);
-    }
-
-    private Map<String, Object> normalizeMap(Map<?, ?> source) {
-        Map<String, Object> result = new LinkedHashMap<>();
-        for (Map.Entry<?, ?> entry : source.entrySet()) {
-            Object value = normalizeValue(entry.getValue());
-            if (value != null) {
-                result.put(String.valueOf(entry.getKey()), value);
-            }
-        }
-        return result;
-    }
-
-    private Object normalizeValue(Object value) {
-        if (value instanceof Map<?, ?> map) {
-            return normalizeMap(map);
-        }
-        if (value instanceof List<?> list) {
-            List<Object> result = new ArrayList<>();
-            for (Object item : list) {
-                result.add(normalizeValue(item));
-            }
-            return result;
-        }
-        return value;
+        return RecordAttributesNormalizer.normalize(mergePatch(base, patch));
     }
 
     private Map<String, Object> mergePatch(Map<String, Object> base, Map<String, Object> patch) {
@@ -255,65 +226,6 @@ public class UpdateRecordService {
         return result;
     }
 
-    private void rejectReadMask(List<AttributeRow> schema, Map<String, Object> attributes) {
-        for (AttributeRow attribute : schema) {
-            String policy = attribute.maskingPolicy();
-            if (policy == null || "none".equals(policy) || !attributes.containsKey(attribute.code())) {
-                continue;
-            }
-            Object value = attributes.get(attribute.code());
-            boolean bad = "full".equals(policy)
-                    ? containsMask(value)
-                    : containsMaskAtFields(value, maskingFields(attribute.maskingFields()));
-            if (bad) {
-                throw ApiException.unprocessable("значение «***» является маской чтения и не может быть "
-                        + "записано в masked-атрибут " + attributeLabel(attribute));
-            }
-        }
-    }
-
-    private boolean containsMask(Object value) {
-        if (value instanceof String text) {
-            return AttributeMasker.MASK.equals(text);
-        }
-        if (value instanceof Map<?, ?> map) {
-            return map.values().stream().anyMatch(this::containsMask);
-        }
-        if (value instanceof List<?> list) {
-            return list.stream().anyMatch(this::containsMask);
-        }
-        return false;
-    }
-
-    private boolean containsMaskAtFields(Object value, List<String> fields) {
-        if (fields.isEmpty()) {
-            return false;
-        }
-        if (value instanceof Map<?, ?> map) {
-            for (String field : fields) {
-                if (containsMask(map.get(field))) {
-                    return true;
-                }
-            }
-            return false;
-        }
-        if (value instanceof List<?> list) {
-            return list.stream().anyMatch(item -> containsMaskAtFields(item, fields));
-        }
-        return false;
-    }
-
-    private List<String> maskingFields(String json) {
-        if (json == null || json.isBlank()) {
-            return List.of();
-        }
-        try {
-            return mapper.readValue(json, new TypeReference<List<String>>() {});
-        } catch (Exception e) {
-            return List.of();
-        }
-    }
-
     private void lockKeyAttributes(EntityRow entity, List<AttributeRow> schema,
                                    Map<String, Object> attributes) {
         schema.stream()
@@ -329,8 +241,9 @@ public class UpdateRecordService {
                 });
     }
 
-    private void validateUniqueKeys(EntityRow entity, String goldenKey,
-                                    List<AttributeRow> schema, Map<String, Object> attributes) {
+    private void validateUniqueKeys(EntityRow entity, RecordRepository.VersionRow current,
+                                    String goldenKey, List<AttributeRow> schema,
+                                    Map<String, Object> attributes) {
         for (AttributeRow attribute : schema.stream()
                 .filter(item -> item.matchKey() || item.uniquePerEntity())
                 .filter(item -> !item.multiple() && !"composed".equals(item.dataType()))
@@ -354,6 +267,26 @@ public class UpdateRecordService {
                                 + " уже зарезервировано записью " + conflict.goldenKey()
                                 + " (будущая версия); извините");
             }
+            var archived = records.findArchivedKeyHolders(entity.id(), attribute.code(), value.toString());
+            if (!archived.isEmpty()) {
+                Object previous = currentAttributeValue(current, attribute.code(), goldenKey);
+                if (!Objects.equals(mapper.valueToTree(previous), mapper.valueToTree(value))) {
+                    throw ApiException.conflict("значение атрибута " + attributeLabel(attribute)
+                            + " принадлежит архивной записи " + archived.get(0).goldenKey()
+                            + "; требуется решение data steward");
+                }
+            }
+        }
+    }
+
+    private Object currentAttributeValue(RecordRepository.VersionRow current, String attributeCode,
+                                         String goldenKey) {
+        try {
+            Map<String, Object> currentAttributes = mapper.readValue(current.value(),
+                    new TypeReference<LinkedHashMap<String, Object>>() {});
+            return currentAttributes.get(attributeCode);
+        } catch (Exception e) {
+            throw new ApiException("битый jsonb у записи " + goldenKey);
         }
     }
 

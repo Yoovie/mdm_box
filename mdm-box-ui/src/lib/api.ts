@@ -9,6 +9,14 @@ export class ApiError extends Error {
   }
 }
 
+function friendlyApiMessage(message: string, status: number, path: string): string {
+  if (status === 404 && /no static resource/i.test(message)) {
+    const endpoint = path.split('?')[0]
+    return `API-метод ${endpoint} не найден на сервере. Возможно, бэкенд запущен в старой версии — перезапустите его и повторите действие.`
+  }
+  return message
+}
+
 async function request<T>(path: string, init?: RequestInit, acceptedErrorStatuses: number[] = []): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, init)
   if (!response.ok && !acceptedErrorStatuses.includes(response.status)) {
@@ -18,7 +26,7 @@ async function request<T>(path: string, init?: RequestInit, acceptedErrorStatuse
       const body = JSON.parse(text) as { message?: string; error?: string; detail?: string }
       message = body.message || body.detail || body.error || text
     } catch { /* текст ошибки уже получен */ }
-    throw new ApiError(message || `HTTP ${response.status}`, response.status)
+    throw new ApiError(friendlyApiMessage(message, response.status, path) || `HTTP ${response.status}`, response.status)
   }
   if (response.status === 204) return undefined as T
   return response.json() as Promise<T>
@@ -33,7 +41,7 @@ async function requestBlob(path: string, init?: RequestInit): Promise<{ blob: Bl
       const body = JSON.parse(text) as { message?: string; error?: string; detail?: string }
       message = body.message || body.detail || body.error || text
     } catch { /* текст ошибки уже получен */ }
-    throw new ApiError(message || `HTTP ${response.status}`, response.status)
+    throw new ApiError(friendlyApiMessage(message, response.status, path) || `HTTP ${response.status}`, response.status)
   }
   const disposition = response.headers.get('Content-Disposition') || ''
   const match = /filename="?([^";]+)"?/.exec(disposition)

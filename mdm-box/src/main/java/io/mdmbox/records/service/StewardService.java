@@ -1,5 +1,6 @@
 package io.mdmbox.records.service;
 
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -39,18 +40,20 @@ public class StewardService {
     private final RecordRepository records;
     private final OutboxService outbox;
     private final RecordValidator validator;
+    private final ReadMaskGuard readMaskGuard;
     private final CreateRequestService createRequests;
     private final PendingRequestRepository pending;
 
     public StewardService(ObjectMapper mapper, MetamodelRepository metamodel,
                           RecordRepository records, OutboxService outbox,
-                          RecordValidator validator, CreateRequestService createRequests,
-                          PendingRequestRepository pending) {
+                          RecordValidator validator, ReadMaskGuard readMaskGuard,
+                          CreateRequestService createRequests, PendingRequestRepository pending) {
         this.mapper = mapper;
         this.metamodel = metamodel;
         this.records = records;
         this.outbox = outbox;
         this.validator = validator;
+        this.readMaskGuard = readMaskGuard;
         this.createRequests = createRequests;
         this.pending = pending;
     }
@@ -144,7 +147,9 @@ public class StewardService {
         if (Objects.equals(mapper.valueToTree(oldValue), mapper.valueToTree(updated.get(matchedAttribute.code())))) {
             throw ApiException.conflict("значение атрибута " + matchedAttribute.code() + " не изменилось");
         }
-        List<String> errors = validator.validate(schema, updated);
+        updated = RecordAttributesNormalizer.normalize(updated);
+        List<String> errors = new ArrayList<>(readMaskGuard.errors(schema, updated));
+        errors.addAll(validator.validate(schema, updated));
         if (!errors.isEmpty()) {
             throw ApiException.unprocessable(String.join("; ", errors));
         }

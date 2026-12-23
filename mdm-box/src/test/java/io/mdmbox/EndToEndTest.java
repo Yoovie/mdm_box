@@ -63,6 +63,7 @@ import io.mdmbox.records.service.RecordExportService;
 import io.mdmbox.records.service.DeactivationService;
 import io.mdmbox.records.service.RecordActivationService;
 import io.mdmbox.records.service.CreateRequestService.CreateRequest;
+import io.mdmbox.records.service.ReadMaskGuard;
 import io.mdmbox.records.service.RecordValidator;
 import io.mdmbox.records.service.StewardService;
 import io.mdmbox.records.service.StewardTaskService;
@@ -128,17 +129,18 @@ class EndToEndTest {
                 stewardTaskService);
         contentPackService = new ContentPackService(metamodelService, metamodelRepo, mapper);
         validator = new RecordValidator(mapper, metamodelRepo, records);
+        ReadMaskGuard readMaskGuard = new ReadMaskGuard(mapper);
         createRequestService = new CreateRequestService(
-                jdbc, mapper, metamodelRepo, records, outbox, validator);
+                jdbc, mapper, metamodelRepo, records, outbox, validator, readMaskGuard);
         csvImportService = new CsvImportService(mapper, createRequestService, metamodelRepo,
                 transactions.getTransactionManager(), 2);
-        updateRecordService = new UpdateRecordService(mapper, metamodelRepo, records, outbox, validator);
+        updateRecordService = new UpdateRecordService(mapper, metamodelRepo, records, outbox, validator, readMaskGuard);
         csvUpdateService = new CsvUpdateService(mapper, jdbc, metamodelRepo, records,
                 updateRecordService, transactions.getTransactionManager());
         deactivationService = new DeactivationService(mapper, metamodelRepo, records, outbox);
         pendingRequests = new PendingRequestRepository(jdbc);
         stewardService = new StewardService(mapper, metamodelRepo, records, outbox, validator,
-                createRequestService, pendingRequests);
+                readMaskGuard, createRequestService, pendingRequests);
         csvDeactivationService = new CsvDeactivationService(mapper, jdbc, metamodelRepo, records,
                 deactivationService, transactions.getTransactionManager());
         recordExportService = new RecordExportService(mapper, metamodelRepo, records,
@@ -391,14 +393,14 @@ class EndToEndTest {
         metamodelService.publish("legal_entity");
 
         assertEquals(0, jdbc.queryForObject(
-                "SELECT COUNT(*) FROM pg_class WHERE relname = 'uq_legal_entity_inn'", Integer.class));
+                "SELECT COUNT(*) FROM pg_class WHERE relname = 'uq_1_inn'", Integer.class));
         assertEquals(1, jdbc.queryForObject(
-                "SELECT COUNT(*) FROM pg_class WHERE relname = 'idx_legal_entity_inn'", Integer.class));
+                "SELECT COUNT(*) FROM pg_class WHERE relname = 'idx_1_inn'", Integer.class));
         assertEquals(0, jdbc.queryForObject(
-                "SELECT COUNT(*) FROM generated_object WHERE object_name = 'uq_legal_entity_inn'",
+                "SELECT COUNT(*) FROM generated_object WHERE object_name = 'uq_1_inn'",
                 Integer.class));
         assertEquals(1, jdbc.queryForObject(
-                "SELECT COUNT(*) FROM generated_object WHERE object_name = 'idx_legal_entity_inn'",
+                "SELECT COUNT(*) FROM generated_object WHERE object_name = 'idx_1_inn'",
                 Integer.class));
         assertEquals(6, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM generated_object WHERE entity_id = 1", Integer.class));
@@ -408,10 +410,61 @@ class EndToEndTest {
         metamodelService.publish("legal_entity");
 
         assertEquals(0, jdbc.queryForObject(
-                "SELECT COUNT(*) FROM pg_class WHERE relname = 'idx_legal_entity_inn'", Integer.class));
+                "SELECT COUNT(*) FROM pg_class WHERE relname = 'idx_1_inn'", Integer.class));
         assertEquals(0, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM generated_object WHERE entity_id = 1 AND object_type = 'index'",
                 Integer.class));
+    }
+
+    @Test
+    void indexNamesDoNotCollideAcrossEntities() {
+        long entityA = metamodelService.createEntity("a", "Сущность A", "flat", "AA");
+        metamodelService.addAttribute("a", new AttributeSpec(
+                "name", "Имя", "string", true, false, false, false, false,
+                null, null, null, null, null));
+        metamodelService.addAttribute("a", new AttributeSpec(
+                "b_c", "Ключ A", "string", false, false, true, false, false,
+                null, null, null, null, null));
+        long entityAB = metamodelService.createEntity("a_b", "Сущность AB", "flat", "AB");
+        metamodelService.addAttribute("a_b", new AttributeSpec(
+                "name", "Имя", "string", true, false, false, false, false,
+                null, null, null, null, null));
+        metamodelService.addAttribute("a_b", new AttributeSpec(
+                "c", "Ключ AB", "string", false, false, true, false, false,
+                null, null, null, null, null));
+        metamodelService.publish("a");
+        metamodelService.publish("a_b");
+
+        String indexA = jdbc.queryForObject(
+                "SELECT object_name FROM generated_object WHERE entity_id = ? AND object_type = 'index'",
+                String.class, entityA);
+        String indexAB = jdbc.queryForObject(
+                "SELECT object_name FROM generated_object WHERE entity_id = ? AND object_type = 'index'",
+                String.class, entityAB);
+        assertFalse(indexA.equals(indexAB));
+        assertEquals(1, jdbc.queryForObject(
+                """
+                SELECT COUNT(*) FROM pg_indexes
+                WHERE schemaname = current_schema() AND indexname = ? AND tablename = 'record_version_a'
+                """, Integer.class, indexA));
+        assertEquals(1, jdbc.queryForObject(
+                """
+                SELECT COUNT(*) FROM pg_indexes
+                WHERE schemaname = current_schema() AND indexname = ? AND tablename = 'record_version_a_b'
+                """, Integer.class, indexAB));
+
+        metamodelService.createDraft("a_b");
+        metamodelService.deleteAttribute("a_b", "c");
+        metamodelService.publish("a_b");
+
+        assertEquals(1, jdbc.queryForObject(
+                """
+                SELECT COUNT(*) FROM pg_indexes
+                WHERE schemaname = current_schema() AND indexname = ? AND tablename = 'record_version_a'
+                """, Integer.class, indexA));
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM generated_object WHERE entity_id = ? AND object_type = 'index'",
+                Integer.class, entityAB));
     }
 
     @Test
@@ -596,6 +649,58 @@ class EndToEndTest {
     }
 
     @Test
+    void createNormalizesExplicitNullsLikeUpdate() throws Exception {
+        metamodelService.createComposedType("null_addr", "Адрес", """
+                [
+                  {"code":"city","name":"Город","data_type":"string"},
+                  {"code":"street","name":"Улица","data_type":"string"}
+                ]
+                """);
+        long entityId = metamodelService.createEntity("null_norm", "Нормализация null", "flat", "NN");
+        metamodelService.addAttribute("null_norm", new AttributeSpec(
+                "name", "Имя", "string", true, false, false, false, false,
+                null, null, null, null, null));
+        metamodelService.addAttribute("null_norm", new AttributeSpec(
+                "note", "Заметка", "string", false, false, false, false, false,
+                null, null, null, null, null));
+        metamodelService.addAttribute("null_norm", new AttributeSpec(
+                "address", "Адрес", "composed", false, false, false, false, false,
+                null, null, null, "null_addr", null));
+        metamodelService.publish("null_norm");
+
+        Map<String, Object> address = new LinkedHashMap<>();
+        address.put("city", null);
+        address.put("street", "Ленина");
+        Map<String, Object> attributes = new LinkedHashMap<>();
+        attributes.put("name", "A");
+        attributes.put("note", null);
+        attributes.put("address", address);
+        var created = createRequestService.handle(new CreateRequest(
+                "erp", "null-norm-1", "null_norm", attributes));
+        assertEquals("OK_NEW", created.result());
+
+        var record = records.findByGoldenKey(entityId, created.golden_key()).orElseThrow();
+        JsonNode stored = mapper.readTree(records.findCurrentVersion(record).orElseThrow().value());
+        assertFalse(stored.has("note"));
+        assertFalse(stored.get("address").has("city"));
+        assertEquals("Ленина", stored.get("address").get("street").asText());
+        JsonNode payload = mapper.readTree(jdbc.queryForObject(
+                "SELECT payload::text FROM outbox_event WHERE entity_type = 'null_norm' AND event_type = 'Created'",
+                String.class));
+        assertFalse(payload.get("attributes").has("note"));
+        assertFalse(payload.get("attributes").get("address").has("city"));
+
+        Map<String, Object> missingRequired = new LinkedHashMap<>();
+        missingRequired.put("name", null);
+        var rejected = createRequestService.handle(new CreateRequest(
+                "erp", "null-norm-2", "null_norm", missingRequired));
+        assertEquals("REJECTED", rejected.result());
+        assertTrue(rejected.errors().contains("обязательный атрибут отсутствует: name"));
+        assertEquals(1, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM record WHERE entity_id = ?", Integer.class, entityId));
+    }
+
+    @Test
     void archivedTypesCannotBeUsedAndRegistryTracksTypeCodes() {
         metamodelService.createEnumType("status_test", "Статус", List.of("active", "closed"));
         metamodelService.createComposedType("address_test", "Адрес",
@@ -741,6 +846,138 @@ class EndToEndTest {
         assertThrows(ApiException.class, () -> metamodelService.addAttribute("masked_person",
                 new AttributeSpec("bad_address", "Плохо", "composed", false, false, false, false, false,
                         null, null, null, "mask_address", null, "partial", "[\"unknown_field\"]")));
+    }
+
+    @Test
+    void createRequestRejectsReadMaskButAllowsItInUnmaskedField() {
+        metamodelService.createComposedType("guard_addr", "Адрес маски", """
+                [
+                  {"code":"city","name":"Город","data_type":"string"},
+                  {"code":"street","name":"Улица","data_type":"string"}
+                ]
+                """);
+        metamodelService.createEntity("mask_guard", "Проверка маски", "flat", "MG");
+        metamodelService.addAttribute("mask_guard", new AttributeSpec(
+                "name", "Имя", "string", true, false, false, false, false,
+                null, null, null, null, null));
+        metamodelService.addAttribute("mask_guard", new AttributeSpec(
+                "secret", "Секрет", "string", true, false, false, true, false,
+                null, null, null, null, null, "full", null));
+        metamodelService.addAttribute("mask_guard", new AttributeSpec(
+                "addresses", "Адреса", "composed", false, false, false, false, true,
+                null, null, null, "guard_addr", null, "partial", "[\"city\"]"));
+        metamodelService.publish("mask_guard");
+
+        var maskedCreate = createRequestService.handle(new CreateRequest(
+                "erp", "mask-guard-1", "mask_guard",
+                Map.of("name", "A", "secret", "***")));
+        assertEquals("REJECTED", maskedCreate.result());
+        assertTrue(maskedCreate.errors().stream().anyMatch(error -> error.contains("маской чтения")));
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM record WHERE entity_id = (SELECT id FROM entity WHERE code = 'mask_guard')",
+                Integer.class));
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM outbox_event WHERE entity_type = 'mask_guard'", Integer.class));
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM create_pending_request WHERE entity_code = 'mask_guard'", Integer.class));
+
+        var maskedPartial = createRequestService.handle(new CreateRequest(
+                "erp", "mask-guard-2", "mask_guard",
+                Map.of("name", "B", "secret", "real",
+                        "addresses", List.of(Map.of("city", "***", "street", "Ленина")))));
+        assertEquals("REJECTED", maskedPartial.result());
+        assertTrue(maskedPartial.errors().stream().anyMatch(error -> error.contains("маской чтения")));
+
+        var unmaskedLiteral = createRequestService.handle(new CreateRequest(
+                "erp", "mask-guard-3", "mask_guard",
+                Map.of("name", "C", "secret", "real",
+                        "addresses", List.of(Map.of("city", "Москва", "street", "***")))));
+        assertEquals("OK_NEW", unmaskedLiteral.result());
+        assertEquals(1, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM record WHERE entity_id = (SELECT id FROM entity WHERE code = 'mask_guard')",
+                Integer.class));
+    }
+
+    @Test
+    void csvCreateAndUpdateRejectReadMask() {
+        metamodelService.createEntity("csv_mask", "CSV маски", "flat", "CM");
+        metamodelService.addAttribute("csv_mask", new AttributeSpec(
+                "name", "Имя", "string", true, false, false, false, false,
+                null, null, null, null, null));
+        metamodelService.addAttribute("csv_mask", new AttributeSpec(
+                "secret", "Секрет", "string", true, false, false, true, false,
+                null, null, null, null, null, "full", null));
+        metamodelService.publish("csv_mask");
+
+        MockMultipartFile createFile = new MockMultipartFile(
+                "file", "mask-create.csv", "text/csv", """
+                        name,secret
+                        A,***
+                        B,valid
+                        """.getBytes(StandardCharsets.UTF_8));
+        var createReport = csvImportService.importCsv(createFile, "erp", "csv_mask");
+        assertEquals(2, createReport.total());
+        assertEquals(1, createReport.succeeded());
+        assertEquals(1, createReport.rejected());
+        assertEquals("REJECTED", createReport.rows().get(0).result());
+        assertEquals("OK_NEW", createReport.rows().get(1).result());
+        assertEquals(1, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM record WHERE entity_id = (SELECT id FROM entity WHERE code = 'csv_mask')",
+                Integer.class));
+
+        MockMultipartFile updateFile = new MockMultipartFile(
+                "file", "mask-update.csv", "text/csv", """
+                        golden_key,secret
+                        CM-000001,***
+                        """.getBytes(StandardCharsets.UTF_8));
+        var updateReport = csvUpdateService.importCsv(
+                updateFile, "erp", "csv_mask", "steward", "проверка маски");
+        assertEquals(1, updateReport.total());
+        assertEquals(1, updateReport.rejected());
+        assertEquals("REJECTED", updateReport.rows().get(0).result());
+        assertTrue(updateReport.rows().get(0).errors().stream()
+                .anyMatch(error -> error.contains("маской чтения")));
+        assertEquals(1, jdbc.queryForObject(
+                "SELECT version FROM record_version WHERE record_id = "
+                        + "(SELECT id FROM record WHERE entity_id = (SELECT id FROM entity WHERE code = 'csv_mask')) "
+                        + "AND entity_id = (SELECT id FROM entity WHERE code = 'csv_mask')",
+                Integer.class));
+    }
+
+    @Test
+    void stewardReplaceKeyRejectsReadMaskAndCreateResolvedRejectsLegacyMask() {
+        metamodelService.createEntity("mask_key", "Маскированный ключ", "flat", "MK");
+        metamodelService.addAttribute("mask_key", new AttributeSpec(
+                "code", "Код", "string", true, true, false, true, false,
+                null, null, null, null, null, "full", null));
+        metamodelService.publish("mask_key");
+        createRequestService.handle(new CreateRequest(
+                "erp", "mask-key-1", "mask_key", Map.of("code", "7707083893")));
+        transactions.executeWithoutResult(status -> deactivationService.handle(
+                "mask_key", "MK-000001",
+                new DeactivationService.DeactivateRequest("erp", "mask-key-archive",
+                        "steward", "архив")));
+        CreateRequest pendingRequest = new CreateRequest(
+                "erp", "mask-key-2", "mask_key", Map.of("code", "7707083893"));
+        assertEquals("PENDING", createRequestService.handle(pendingRequest).result());
+        var queued = pendingRequests.list("pending", 100).get(0);
+
+        var replaceError = assertThrows(ApiException.Unprocessable.class, () ->
+                transactions.executeWithoutResult(status -> stewardService.replaceKey(
+                        queued.id(), "steward", "неверный ключ", "***")));
+        assertTrue(replaceError.getMessage().contains("маской чтения"));
+        assertEquals(1, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM record_version WHERE entity_id = "
+                        + "(SELECT id FROM entity WHERE code = 'mask_key')", Integer.class));
+        assertEquals("pending", pendingRequests.find(queued.id()).orElseThrow().status());
+
+        assertThrows(ApiException.Unprocessable.class, () ->
+                transactions.executeWithoutResult(status -> createRequestService.createResolved(
+                        new CreateRequest("erp", "legacy-pending", "mask_key",
+                                Map.of("code", "***")))));
+        assertEquals(1, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM record_version WHERE entity_id = "
+                        + "(SELECT id FROM entity WHERE code = 'mask_key')", Integer.class));
     }
 
     @Test
@@ -2190,6 +2427,61 @@ class EndToEndTest {
         assertTrue(conflict.getMessage().contains("уже используется записью UE-000002"));
         assertEquals("archived", records.findByGoldenKey(entityId, "UE-000001").orElseThrow().status());
         assertEquals("active", records.findByGoldenKey(entityId, "UE-000002").orElseThrow().status());
+    }
+
+    @Test
+    void updateRejectsKeyValuesHeldByArchivedRecords() {
+        createRequestService.handle(new CreateRequest(
+                "erp", "arch-update-1", "legal_entity",
+                Map.of("inn", "7707083893", "name_full", "ООО Ромашка")));
+        transactions.executeWithoutResult(status -> deactivationService.handle(
+                "legal_entity", "LE-000001",
+                new DeactivationService.DeactivateRequest("erp", "arch-update-deact",
+                        "steward", "дубль")));
+        createRequestService.handle(new CreateRequest(
+                "erp", "arch-update-2", "legal_entity",
+                Map.of("inn", "7801000005", "name_full", "ООО Север")));
+
+        var matchConflict = assertThrows(ApiException.Conflict.class, () ->
+                transactions.executeWithoutResult(status -> updateRecordService.handlePatch(
+                        "legal_entity", "LE-000002",
+                        new UpdateRequest(1, "erp", "arch-update-patch", "steward",
+                                "попытка занять архивный ИНН", null,
+                                Map.of("inn", "7707083893")))));
+        assertTrue(matchConflict.getMessage().contains("архивной записи LE-000001"));
+        assertTrue(matchConflict.getMessage().contains("data steward"));
+        var second = records.findByGoldenKey(1L, "LE-000002").orElseThrow();
+        assertEquals(1, records.findCurrentVersion(second).orElseThrow().version());
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM outbox_event WHERE event_type = 'Updated'", Integer.class));
+
+        long uniqueEntityId = metamodelService.createEntity(
+                "arch_unique", "Архивная уникальность", "flat", "AU");
+        metamodelService.addAttribute("arch_unique", new AttributeSpec(
+                "code", "Код", "string", true, false, true, false, false,
+                null, null, null, null, null));
+        metamodelService.publish("arch_unique");
+        createRequestService.handle(new CreateRequest(
+                "erp", "arch-unique-1", "arch_unique", Map.of("code", "X")));
+        transactions.executeWithoutResult(status -> deactivationService.handle(
+                "arch_unique", "AU-000001",
+                new DeactivationService.DeactivateRequest("erp", "arch-unique-deact",
+                        "steward", "архив")));
+        createRequestService.handle(new CreateRequest(
+                "erp", "arch-unique-2", "arch_unique", Map.of("code", "Y")));
+
+        var uniqueConflict = assertThrows(ApiException.Conflict.class, () ->
+                transactions.executeWithoutResult(status -> updateRecordService.handle(
+                        "arch_unique", "AU-000002",
+                        new UpdateRequest(1, "erp", "arch-unique-put", "steward",
+                                "попытка занять архивное значение", null,
+                                Map.of("code", "X")))));
+        assertTrue(uniqueConflict.getMessage().contains("архивной записи AU-000001"));
+        assertTrue(uniqueConflict.getMessage().contains("data steward"));
+        var uniqueRecord = records.findByGoldenKey(uniqueEntityId, "AU-000002").orElseThrow();
+        assertEquals(1, records.findCurrentVersion(uniqueRecord).orElseThrow().version());
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM outbox_event WHERE event_type = 'Updated'", Integer.class));
     }
 
     @Test
