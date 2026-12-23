@@ -12,7 +12,7 @@ import org.springframework.stereotype.Repository;
 
 /**
  * Очередь create-request, ожидающих решения data steward:
- * match-ключ запроса принадлежит архивной записи.
+ * конфликт ключа с архивной записью (archived_key) или с planned-версией (planned_key).
  */
 @Repository
 public class PendingRequestRepository {
@@ -20,8 +20,8 @@ public class PendingRequestRepository {
     public record PendingRequestRow(UUID id, String requestSourceSystem, String requestId,
                                     String entityCode, String attributes,
                                     String matchedGoldenKey, String matchedAttributeCode,
-                                    String status, String resolution, String resultGoldenKey,
-                                    String author, String reason,
+                                    String conflictType, String status, String resolution,
+                                    String resultGoldenKey, String author, String reason,
                                     OffsetDateTime createdAt, OffsetDateTime resolvedAt) {}
 
     private static final RowMapper<PendingRequestRow> MAPPER = (rs, n) -> new PendingRequestRow(
@@ -32,6 +32,7 @@ public class PendingRequestRepository {
             rs.getString("attributes"),
             rs.getString("matched_golden_key"),
             rs.getString("matched_attribute_code"),
+            rs.getString("conflict_type"),
             rs.getString("status"),
             rs.getString("resolution"),
             rs.getString("result_golden_key"),
@@ -49,7 +50,7 @@ public class PendingRequestRepository {
     public List<PendingRequestRow> list(String status, int limit) {
         StringBuilder sql = new StringBuilder("""
                 SELECT id, request_source_system, request_id, entity_code, attributes::text AS attributes,
-                       matched_golden_key, matched_attribute_code, status, resolution,
+                       matched_golden_key, matched_attribute_code, conflict_type, status, resolution,
                        result_golden_key, author, reason, created_at, resolved_at
                 FROM create_pending_request
                 WHERE 1 = 1
@@ -67,7 +68,7 @@ public class PendingRequestRepository {
     public Optional<PendingRequestRow> find(UUID id) {
         return jdbc.query("""
                 SELECT id, request_source_system, request_id, entity_code, attributes::text AS attributes,
-                       matched_golden_key, matched_attribute_code, status, resolution,
+                       matched_golden_key, matched_attribute_code, conflict_type, status, resolution,
                        result_golden_key, author, reason, created_at, resolved_at
                 FROM create_pending_request
                 WHERE id = ?

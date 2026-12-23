@@ -64,6 +64,13 @@ public class StewardController {
                 new HashMap<>());
     }
 
+    @PostMapping("/{id}/cancel-planned-accept-create")
+    public PendingRequestRow cancelPlannedAcceptCreate(@PathVariable UUID id,
+                                                       @RequestBody DecisionRequest request) {
+        return masked(steward.cancelPlannedAcceptCreate(
+                id, request.author(), request.reason()), new HashMap<>());
+    }
+
     @PostMapping("/{id}/reject")
     public PendingRequestRow reject(@PathVariable UUID id, @RequestBody DecisionRequest request) {
         return masked(steward.reject(id, request.author(), request.reason()), new HashMap<>());
@@ -73,8 +80,8 @@ public class StewardController {
                                      Map<String, Optional<List<AttributeRow>>> schemas) {
         return new PendingRequestRow(row.id(), row.requestSourceSystem(), row.requestId(),
                 row.entityCode(), maskedAttributes(row, schemas), row.matchedGoldenKey(),
-                row.matchedAttributeCode(), row.status(), row.resolution(), row.resultGoldenKey(),
-                row.author(), row.reason(), row.createdAt(), row.resolvedAt());
+                row.matchedAttributeCode(), row.conflictType(), row.status(), row.resolution(),
+                row.resultGoldenKey(), row.author(), row.reason(), row.createdAt(), row.resolvedAt());
     }
 
     private String maskedAttributes(PendingRequestRow row,

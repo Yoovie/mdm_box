@@ -31,7 +31,7 @@ class FlywayMigrationTest {
                     .load();
             var result = flyway.migrate();
             assertTrue(result.success);
-            assertEquals(17, result.migrationsExecuted);
+            assertEquals(18, result.migrationsExecuted);
 
             Set<String> tables = new HashSet<>();
             try (Connection c = ds.getConnection();
@@ -142,6 +142,17 @@ class FlywayMigrationTest {
                 }
                 assertTrue(columns.containsAll(Set.of(
                         "task_type", "rule_code", "details", "status", "author", "reason")));
+            }
+            // V18: тип конфликта PENDING-заявки.
+            try (Connection c = ds.getConnection();
+                 ResultSet rs = c.createStatement().executeQuery(
+                         """
+                         SELECT column_name
+                         FROM information_schema.columns
+                         WHERE table_schema = 'public' AND table_name = 'create_pending_request'
+                           AND column_name = 'conflict_type'
+                         """)) {
+                assertTrue(rs.next());
             }
         }
     }

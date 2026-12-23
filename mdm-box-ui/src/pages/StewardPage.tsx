@@ -34,11 +34,12 @@ export function StewardPage() {
   })
 
   const resolve = useMutation({
-    mutationFn: async (input: { id: string; action: 'reactivate' | 'replace' | 'reject' }) => {
+    mutationFn: async (input: { id: string; action: 'reactivate' | 'replace' | 'reject' | 'cancel-planned' }) => {
       if (!author.trim() || !reason.trim()) throw new Error('Заполните автора и причину решения')
       const body = { author: author.trim(), reason: reason.trim() }
       if (input.action === 'reactivate') return api.reactivatePending(input.id, body)
       if (input.action === 'reject') return api.rejectPending(input.id, body)
+      if (input.action === 'cancel-planned') return api.cancelPlannedAcceptCreate(input.id, body)
       const raw = (newValues[input.id] || '').trim()
       return api.replacePendingKey(input.id, { ...body, new_value: raw === '' ? null : raw })
     },
@@ -47,7 +48,13 @@ export function StewardPage() {
         ? `Запись ${result.matched_golden_key} реактивирована`
         : result.resolution === 'key_replaced'
           ? `Ключ архивной записи заменён, создана запись ${result.result_golden_key || ''}`
-          : 'Заявка отклонена')
+          : result.resolution === 'planned_cancelled'
+            ? `Planned-версия отменена, создана запись ${result.result_golden_key || ''}`
+            : result.resolution === 'key_free'
+              ? `Ключ уже свободен, создана запись ${result.result_golden_key || ''}`
+              : result.resolution === 'already_active'
+                ? `Ключ уже принадлежит записи ${result.matched_golden_key}`
+                : 'Заявка отклонена')
       setError('')
       setReason('')
       void queryClient.invalidateQueries({ queryKey: ['pending-requests'] })
@@ -125,21 +132,26 @@ export function StewardPage() {
                 : <div className="overflow-x-auto"><Table>
                   <TableHeader><TableRow>
                     <TableHead>Создана</TableHead><TableHead>Заявка</TableHead><TableHead>Сущность</TableHead>
-                    <TableHead>Match-ключ</TableHead><TableHead>Атрибуты</TableHead><TableHead>Результат</TableHead><TableHead>Действия</TableHead>
+                    <TableHead>Конфликт</TableHead><TableHead>Ключ</TableHead><TableHead>Атрибуты</TableHead><TableHead>Результат</TableHead><TableHead>Действия</TableHead>
                   </TableRow></TableHeader>
                   <TableBody>{rows.map(row => <TableRow key={row.id}>
                     <TableCell className="whitespace-nowrap text-xs">{formatDate(row.created_at)}</TableCell>
                     <TableCell className="text-xs"><div className="mono">{row.request_source_system}</div><div className="mono text-muted-foreground">{row.request_id}</div></TableCell>
                     <TableCell className="mono text-xs">{row.entity_code}</TableCell>
+                    <TableCell className="text-xs">{row.conflict_type === 'planned_key' ? 'Ключ будущей версии' : 'Ключ архивной записи'}</TableCell>
                     <TableCell className="text-xs"><div className="mono font-semibold">{row.matched_golden_key}</div><div className="mono text-muted-foreground">{row.matched_attribute_code}</div></TableCell>
                     <TableCell><pre className="max-h-32 max-w-72 overflow-auto rounded bg-slate-950 p-2 font-mono text-[10px] text-slate-100">{row.attributes}</pre></TableCell>
                     <TableCell className="text-xs"><Badge variant={row.status === 'pending' ? 'warning' : row.status === 'resolved' ? 'success' : 'destructive'}>{row.status}</Badge>{row.resolution && <div className="mt-1 text-muted-foreground">{row.resolution}</div>}{row.result_golden_key && <div className="mono mt-1 font-semibold">{row.result_golden_key}</div>}{row.reason && <div className="mt-1 text-muted-foreground">{row.reason}</div>}</TableCell>
                     <TableCell>{row.status === 'pending' ? <div className="min-w-52 space-y-2">
-                      <Button size="sm" className="w-full" onClick={() => resolve.mutate({ id: row.id, action: 'reactivate' })} disabled={resolve.isPending}><Check className="h-4 w-4" />Реактивировать запись</Button>
-                      <div className="flex gap-1">
-                        <Input value={newValues[row.id] || ''} onChange={e => setNewValues(values => ({ ...values, [row.id]: e.target.value }))} placeholder="Новое значение match-атрибута" className="h-8 text-xs" />
-                        <Button size="sm" variant="outline" onClick={() => resolve.mutate({ id: row.id, action: 'replace' })} disabled={resolve.isPending} title="Заменить значение у архивной записи и создать новую запись">Заменить</Button>
-                      </div>
+                      {row.conflict_type === 'planned_key' ? <>
+                        <Button size="sm" className="w-full" onClick={() => resolve.mutate({ id: row.id, action: 'cancel-planned' })} disabled={resolve.isPending}><Check className="h-4 w-4" />Отменить planned и создать</Button>
+                      </> : <>
+                        <Button size="sm" className="w-full" onClick={() => resolve.mutate({ id: row.id, action: 'reactivate' })} disabled={resolve.isPending}><Check className="h-4 w-4" />Реактивировать запись</Button>
+                        <div className="flex gap-1">
+                          <Input value={newValues[row.id] || ''} onChange={e => setNewValues(values => ({ ...values, [row.id]: e.target.value }))} placeholder="Новое значение match-атрибута" className="h-8 text-xs" />
+                          <Button size="sm" variant="outline" onClick={() => resolve.mutate({ id: row.id, action: 'replace' })} disabled={resolve.isPending} title="Заменить значение у архивной записи и создать новую запись">Заменить</Button>
+                        </div>
+                      </>}
                       <Button size="sm" variant="ghost" className="w-full text-red-700" onClick={() => resolve.mutate({ id: row.id, action: 'reject' })} disabled={resolve.isPending}><X className="h-4 w-4" />Отклонить</Button>
                     </div> : <span className="text-xs text-muted-foreground">Обработана</span>}</TableCell>
                   </TableRow>)}</TableBody>

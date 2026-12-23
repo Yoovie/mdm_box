@@ -2437,12 +2437,29 @@ class EndToEndTest {
                         OffsetDateTime.now().plusDays(2).toString(),
                         Map.of("inn", reservedInn, "name_full", "ООО Ромашка План"))));
 
-        var createConflict = assertThrows(ApiException.Conflict.class, () ->
-                createRequestService.handle(new CreateRequest(
-                        "erp", "reserve-3", "legal_entity",
-                        Map.of("inn", reservedInn, "name_full", "Новая организация"))));
-        assertTrue(createConflict.getMessage().contains("«ИНН» (inn)"));
-        assertTrue(createConflict.getMessage().contains("зарезервировано записью LE-000001"));
+        CreateRequest pendingRequest = new CreateRequest(
+                "erp", "reserve-3", "legal_entity",
+                Map.of("inn", reservedInn, "name_full", "Новая организация"));
+        var pending = createRequestService.handle(pendingRequest);
+        assertEquals("PENDING", pending.result());
+        assertNull(pending.golden_key());
+        assertTrue(pending.errors().get(0).contains("planned-версией записи LE-000001"));
+        assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM record", Integer.class));
+        assertEquals("PENDING", jdbc.queryForObject(
+                "SELECT result FROM create_request_log WHERE request_id = 'reserve-3'",
+                String.class));
+        var queued = pendingRequests.list("pending", 100);
+        assertEquals(1, queued.size());
+        assertEquals("LE-000001", queued.get(0).matchedGoldenKey());
+        assertEquals("inn", queued.get(0).matchedAttributeCode());
+        assertEquals("planned_key", queued.get(0).conflictType());
+        assertEquals("PENDING", createRequestService.handle(pendingRequest).result());
+        assertEquals(1, pendingRequests.list("pending", 100).size());
+
+        var wrongReactivate = assertThrows(ApiException.Conflict.class, () ->
+                transactions.executeWithoutResult(status -> stewardService.reactivate(
+                        queued.get(0).id(), "steward", "не тот тип заявки")));
+        assertTrue(wrongReactivate.getMessage().contains("planned-версии"));
 
         var updateConflict = assertThrows(ApiException.Conflict.class, () ->
                 transactions.executeWithoutResult(status -> updateRecordService.handle(
@@ -2451,6 +2468,126 @@ class EndToEndTest {
                                 Map.of("inn", reservedInn, "name_full", "АО Северный ветер")))));
         assertTrue(updateConflict.getMessage().contains("«ИНН» (inn)"));
         assertTrue(updateConflict.getMessage().contains("зарезервировано записью LE-000001"));
+    }
+
+    @Test
+    void stewardCancelsPlannedVersionAndCreatesRecord() throws Exception {
+        createRequestService.handle(new CreateRequest(
+                "erp", "cancel-planned-1", "legal_entity",
+                Map.of("inn", "7707083893", "name_full", "ООО Ромашка")));
+        String reservedInn = "7801000099";
+        transactions.executeWithoutResult(status -> updateRecordService.handle(
+                "legal_entity", "LE-000001", new UpdateRequest(
+                        1, "erp", null, "steward", "план нового ИНН",
+                        OffsetDateTime.now().plusDays(2).toString(),
+                        Map.of("inn", reservedInn, "name_full", "ООО Ромашка План"))));
+        var pending = createRequestService.handle(new CreateRequest(
+                "erp", "cancel-planned-2", "legal_entity",
+                Map.of("inn", reservedInn, "name_full", "Новая организация")));
+        assertEquals("PENDING", pending.result());
+        var queued = pendingRequests.list("pending", 100).get(0);
+        assertEquals("planned_key", queued.conflictType());
+
+        var resolved = transactions.execute(status -> stewardService.cancelPlannedAcceptCreate(
+                queued.id(), "steward", "отменяем planned-версию"));
+        assertEquals("resolved", resolved.status());
+        assertEquals("planned_cancelled", resolved.resolution());
+        assertEquals("LE-000002", resolved.resultGoldenKey());
+
+        var original = records.findByGoldenKey(1L, "LE-000001").orElseThrow();
+        assertEquals(1, records.findCurrentVersion(original).orElseThrow().version());
+        assertNull(records.findCurrentVersion(original).orElseThrow().validTo());
+        var planned = records.findVersion(1L, original.id(), 2).orElseThrow();
+        assertEquals("cancelled", planned.status());
+        assertNotNull(planned.cancelledAt());
+
+        var created = records.findByGoldenKey(1L, "LE-000002").orElseThrow();
+        assertEquals("active", created.status());
+        assertEquals(reservedInn, mapper.readTree(
+                records.findCurrentVersion(created).orElseThrow().value()).get("inn").asText());
+        assertEquals("OK_NEW", jdbc.queryForObject(
+                "SELECT result FROM create_request_log WHERE request_id = 'cancel-planned-2'",
+                String.class));
+        assertEquals("LE-000002", jdbc.queryForObject(
+                "SELECT golden_key FROM create_request_log WHERE request_id = 'cancel-planned-2'",
+                String.class));
+        assertEquals(1, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM outbox_event WHERE event_type = 'Created' "
+                        + "AND entity_key = 'LE-000002'", Integer.class));
+
+        var retry = createRequestService.handle(new CreateRequest(
+                "erp", "cancel-planned-2", "legal_entity",
+                Map.of("inn", reservedInn, "name_full", "Новая организация")));
+        assertEquals("OK_NEW", retry.result());
+        assertEquals("LE-000002", retry.golden_key());
+    }
+
+    @Test
+    void stewardRejectsPlannedKeyAndLeavesPlannedVersion() {
+        createRequestService.handle(new CreateRequest(
+                "erp", "reject-planned-1", "legal_entity",
+                Map.of("inn", "7707083893", "name_full", "ООО Ромашка")));
+        String reservedInn = "7801000099";
+        transactions.executeWithoutResult(status -> updateRecordService.handle(
+                "legal_entity", "LE-000001", new UpdateRequest(
+                        1, "erp", null, "steward", "план нового ИНН",
+                        OffsetDateTime.now().plusDays(2).toString(),
+                        Map.of("inn", reservedInn, "name_full", "ООО Ромашка План"))));
+        assertEquals("PENDING", createRequestService.handle(new CreateRequest(
+                "erp", "reject-planned-2", "legal_entity",
+                Map.of("inn", reservedInn, "name_full", "Новая организация"))).result());
+        var queued = pendingRequests.list("pending", 100).get(0);
+        var rejected = transactions.execute(status ->
+                stewardService.reject(queued.id(), "steward", "дубль не нужен"));
+        assertEquals("rejected", rejected.status());
+        assertEquals("rejected", rejected.resolution());
+        assertEquals("REJECTED", jdbc.queryForObject(
+                "SELECT result FROM create_request_log WHERE request_id = 'reject-planned-2'",
+                String.class));
+        var original = records.findByGoldenKey(1L, "LE-000001").orElseThrow();
+        assertEquals("planned", records.findVersion(1L, original.id(), 2)
+                .orElseThrow().status());
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM record", Integer.class));
+    }
+
+    @Test
+    void stewardCancelPlannedResolvesAsExistingWhenVersionAlreadyActive() throws Exception {
+        createRequestService.handle(new CreateRequest(
+                "erp", "active-planned-1", "legal_entity",
+                Map.of("inn", "7707083893", "name_full", "ООО Ромашка")));
+        String reservedInn = "7801000099";
+        transactions.executeWithoutResult(status -> updateRecordService.handle(
+                "legal_entity", "LE-000001", new UpdateRequest(
+                        1, "erp", null, "steward", "план нового ИНН",
+                        OffsetDateTime.now().plusDays(2).toString(),
+                        Map.of("inn", reservedInn, "name_full", "ООО Ромашка План"))));
+        assertEquals("PENDING", createRequestService.handle(new CreateRequest(
+                "erp", "active-planned-2", "legal_entity",
+                Map.of("inn", reservedInn, "name_full", "Новая организация"))).result());
+        var queued = pendingRequests.list("pending", 100).get(0);
+        jdbc.update("""
+                UPDATE record_version
+                SET valid_from = now() - interval '1 minute'
+                WHERE entity_id = 1 AND version = 2
+                """);
+        assertEquals(1, activationService.activateDueVersions());
+        var current = records.findCurrentVersion(
+                records.findByGoldenKey(1L, "LE-000001").orElseThrow()).orElseThrow();
+        assertEquals(2, current.version());
+        assertEquals(reservedInn, mapper.readTree(current.value()).get("inn").asText());
+
+        var resolved = transactions.execute(status -> stewardService.cancelPlannedAcceptCreate(
+                queued.id(), "steward", "версия уже активна"));
+        assertEquals("resolved", resolved.status());
+        assertEquals("already_active", resolved.resolution());
+        assertEquals("LE-000001", resolved.resultGoldenKey());
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM record", Integer.class));
+        assertEquals("OK_EXISTING", jdbc.queryForObject(
+                "SELECT result FROM create_request_log WHERE request_id = 'active-planned-2'",
+                String.class));
+        assertEquals("LE-000001", jdbc.queryForObject(
+                "SELECT golden_key FROM create_request_log WHERE request_id = 'active-planned-2'",
+                String.class));
     }
 
     @Test
@@ -2480,6 +2617,7 @@ class EndToEndTest {
         assertEquals(1, queued.size());
         assertEquals("LE-000001", queued.get(0).matchedGoldenKey());
         assertEquals("inn", queued.get(0).matchedAttributeCode());
+        assertEquals("archived_key", queued.get(0).conflictType());
         assertEquals("PENDING", createRequestService.handle(pendingRequest).result());
         assertEquals(1, pendingRequests.list("pending", 100).size());
 

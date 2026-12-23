@@ -179,6 +179,21 @@ public class RecordRepository {
         return rows.stream().findFirst();
     }
 
+    public Optional<VersionRow> findPlannedVersion(long entityId, long recordId, int afterVersion) {
+        List<VersionRow> rows = jdbc.query(
+                """
+                SELECT * FROM record_version
+                WHERE entity_id = ? AND record_id = ? AND version > ?
+                  AND status = 'planned'
+                  AND workflow_status = 'approved'
+                  AND cancelled_at IS NULL
+                ORDER BY version DESC
+                LIMIT 1
+                """,
+                VERSION_MAPPER, entityId, recordId, afterVersion);
+        return rows.stream().findFirst();
+    }
+
     public boolean cancelVersion(long entityId, long versionId) {
         return jdbc.update(
                 """

@@ -13,6 +13,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import io.mdmbox.common.ApiException;
@@ -70,6 +71,7 @@ public class StewardService {
     public PendingRequestRow reactivate(UUID id, String author, String reason) {
         requireDecision(author, reason);
         PendingRequestRow row = requirePending(id);
+        requireArchivedConflict(row);
         EntityRow entity = metamodel.findEntityByCode(row.entityCode())
                 .orElseThrow(() -> ApiException.notFound("сущность " + row.entityCode()));
         RecordRow record = records.findByGoldenKeyForUpdate(entity.id(), row.matchedGoldenKey())
@@ -119,6 +121,7 @@ public class StewardService {
     public PendingRequestRow replaceKey(UUID id, String author, String reason, Object newValue) {
         requireDecision(author, reason);
         PendingRequestRow row = requirePending(id);
+        requireArchivedConflict(row);
         EntityRow entity = metamodel.findEntityByCode(row.entityCode())
                 .orElseThrow(() -> ApiException.notFound("сущность " + row.entityCode()));
         RecordRow record = records.findByGoldenKeyForUpdate(entity.id(), row.matchedGoldenKey())
@@ -181,6 +184,97 @@ public class StewardService {
         createRequests.updateLoggedResult(row.requestSourceSystem(), row.requestId(), row.entityCode(),
                 response.result(), response.golden_key(), response.errors());
         return pending.find(id).orElseThrow();
+    }
+
+    @Transactional
+    public PendingRequestRow cancelPlannedAcceptCreate(UUID id, String author, String reason) {
+        requireDecision(author, reason);
+        PendingRequestRow row = requirePending(id);
+        if (!"planned_key".equals(row.conflictType())) {
+            throw ApiException.conflict("заявка не относится к planned-версии: " + row.conflictType());
+        }
+        EntityRow entity = metamodel.findEntityByCode(row.entityCode())
+                .orElseThrow(() -> ApiException.notFound("сущность " + row.entityCode()));
+        RecordRow record = records.findByGoldenKeyForUpdate(entity.id(), row.matchedGoldenKey())
+                .orElseThrow(() -> ApiException.notFound("запись " + row.matchedGoldenKey()));
+        if (!"active".equals(record.status())) {
+            throw ApiException.conflict("запись уже не активна: " + record.goldenKey());
+        }
+        RecordRepository.VersionRow current = records.findCurrentVersion(record)
+                .orElseThrow(() -> ApiException.conflict(
+                        "у записи нет текущей версии: " + record.goldenKey()));
+        VersionRow published = metamodel.findPublished(entity.id())
+                .orElseThrow(() -> ApiException.conflict(
+                        "у сущности нет опубликованной версии: " + entity.code()));
+        List<AttributeRow> schema = metamodel.attributesOf(published.id());
+        AttributeRow matchedAttribute = schema.stream()
+                .filter(attribute -> attribute.code().equals(row.matchedAttributeCode()))
+                .findFirst()
+                .orElseThrow(() -> ApiException.conflict(
+                        "атрибут " + row.matchedAttributeCode() + " отсутствует в published-схеме"));
+        Map<String, Object> requestAttributes = RecordAttributesNormalizer.normalize(
+                readAttributes(row.attributes(), "pending " + id));
+        Object requestedValue = requestAttributes.get(matchedAttribute.code());
+        if (requestedValue == null) {
+            throw ApiException.conflict("в заявке отсутствует атрибут "
+                    + matchedAttribute.code() + ": " + id);
+        }
+
+        RecordRepository.VersionRow planned = records.findPlannedVersion(
+                        entity.id(), record.id(), current.version())
+                .filter(version -> keyMatches(version.value(), matchedAttribute.code(),
+                        requestedValue, record.goldenKey()))
+                .orElse(null);
+        if (planned == null) {
+            if (keyMatches(current.value(), matchedAttribute.code(),
+                    requestedValue, record.goldenKey())) {
+                if (!pending.resolve(id, "resolved", "already_active",
+                        record.goldenKey(), author, reason)) {
+                    throw ApiException.conflict("заявка уже обработана: " + id);
+                }
+                createRequests.updateLoggedResult(row.requestSourceSystem(), row.requestId(),
+                        row.entityCode(), "OK_EXISTING", record.goldenKey(), null);
+                return pending.find(id).orElseThrow();
+            }
+        } else {
+            if (!records.cancelVersion(entity.id(), planned.id())) {
+                throw ApiException.conflict("planned-версия уже отменена или не является planned: "
+                        + planned.version());
+            }
+            records.reopenVersion(entity.id(), current.id());
+        }
+
+        CreateResponse response = createRequests.createResolved(new CreateRequest(
+                row.requestSourceSystem(), row.requestId(), row.entityCode(), requestAttributes));
+        if (!"OK_NEW".equals(response.result()) && !"OK_EXISTING".equals(response.result())) {
+            throw ApiException.conflict("не удалось принять заявку после отмены planned-версии: "
+                    + response.result());
+        }
+        String resolution = planned != null ? "planned_cancelled" : "key_free";
+        if (!pending.resolve(id, "resolved", resolution, response.golden_key(), author, reason)) {
+            throw ApiException.conflict("заявка уже обработана: " + id);
+        }
+        createRequests.updateLoggedResult(row.requestSourceSystem(), row.requestId(), row.entityCode(),
+                response.result(), response.golden_key(), response.errors());
+        return pending.find(id).orElseThrow();
+    }
+
+    private void requireArchivedConflict(PendingRequestRow row) {
+        if (!"archived_key".equals(row.conflictType())) {
+            throw ApiException.conflict("заявка относится к planned-версии записи "
+                    + row.matchedGoldenKey() + "; используйте cancel-planned-accept-create");
+        }
+    }
+
+    private boolean keyMatches(String value, String attributeCode, Object expected,
+                               String goldenKey) {
+        try {
+            JsonNode attributes = mapper.readTree(value);
+            JsonNode actual = attributes == null ? null : attributes.get(attributeCode);
+            return actual != null && actual.equals(mapper.valueToTree(expected));
+        } catch (Exception e) {
+            throw new ApiException("битый jsonb у записи " + goldenKey);
+        }
     }
 
     private PendingRequestRow requirePending(UUID id) {

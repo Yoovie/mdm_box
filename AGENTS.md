@@ -129,11 +129,15 @@ E2E создаёт собственную сущность `ui_vendor_*` и **з
 13. **Активная уникальность и PENDING (ADR-032).** `unique_per_entity` действует
     только на `record.status = active`; для этого `record_version.record_active`
     синхронизируется с текущей версией записи и входит в предикат generated-индексов.
-    Match-ключ текущей версии архивной записи в create-request не даёт `OK_EXISTING`
-    и не создаёт запись: запрос получает `PENDING` (202), попадает в
-    `create_pending_request` и решается стюардом (`reactivate` / `replace-key` /
-    `reject`) с обновлением лога и outbox в одной транзакции. `unique_per_entity`
-    без `match_key` у архивной записи новую активную запись не блокирует.
+    Match-ключ текущей версии архивной записи, а также значение ключевого атрибута
+    (`match_key` или `unique_per_entity`), зарезервированное planned-версией активной
+    записи, в create-request не даёт `OK_EXISTING` и не создаёт запись: запрос получает
+    `PENDING` (202), попадает в `create_pending_request` с `conflict_type`
+    (`archived_key` | `planned_key`) и решается стюардом с обновлением лога и outbox
+    в одной транзакции (`reactivate`/`replace-key` — только для `archived_key`,
+    `cancel-planned-accept-create` — для `planned_key`, `reject` — для обоих).
+    `unique_per_entity` без `match_key` у архивной записи новую активную запись
+    не блокирует.
 14. **Типы данных изменяемы (ADR-036).** `composed_type` и `enum_type` не
     версионируются и обновляются in-place; `entity_version` фиксирует состав
     атрибутов и коды типов, но не определения типов. Валидация новых/обновляемых
@@ -197,10 +201,12 @@ E2E создаёт собственную сущность `ui_vendor_*` и **з
   `cursor = next_cursor`; без `OFFSET` и `COUNT(*)`. Атрибутные фильтры — прямые
   query-параметры, только равенство по `match_key`/`unique_per_entity`.
   `GET /{entity}/{goldenKey}/versions` возвращает всю историю одним запросом.
-- Create-request с match-ключом архивной записи → `PENDING` (см. инвариант 13).
+- Create-request с ключом архивной записи или planned-версии → `PENDING`
+  (`conflict_type = archived_key | planned_key`, см. инвариант 13).
   Общие блокировки — advisory-locks по identity запроса и ключам в отсортированном
   порядке. Стейкхолдеры решают через `/api/steward/pending-requests`
-  (`GET`, `POST /{id}/reactivate`, `POST /{id}/replace-key`, `POST /{id}/reject`);
+  (`GET`, `POST /{id}/reactivate`, `POST /{id}/replace-key`,
+  `POST /{id}/cancel-planned-accept-create`, `POST /{id}/reject`);
   `author` и `reason` обязательны. `unique_per_entity` проверяется только по
   активным записям; конфликт с архивной не блокирует новую запись, но проверяется
   при реактивации. Для `PATCH`/`PUT`/CSV-обновления значение `match_key` или

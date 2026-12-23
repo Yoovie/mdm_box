@@ -268,6 +268,12 @@ UI использует `PATCH` и отправляет только diff отн
 
 **Следствия.** `record_version` и история значений не переписываются; ошибки активации и повторные попытки видны в логе и задачах стюарду. Миграция V17 создаёт таблицу лога.
 
+## ADR-042. PENDING для ключей planned-версий и решение cancel-planned-accept-create (принято)
+
+**Решение.** Если скалярный ключевой атрибут (`match_key` или `unique_per_entity`) create-request совпадает со значением, зарезервированным planned-версией активной записи, create-request не создаёт запись и не возвращает `409`: он получает `PENDING` (202) и попадает в `create_pending_request` с `conflict_type = planned_key` (для архивного конфликта — `archived_key`). `matched_golden_key`/`matched_attribute_code` указывают запись и атрибут-держателя. Повтор `request_id` идемпотентен и возвращает сохранённый `PENDING`.
+
+**Решения стюарда.** Для `planned_key` доступны `reject` и `POST /api/steward/pending-requests/{id}/cancel-planned-accept-create`: planned-версия держателя отменяется (`status = cancelled`, `cancelled_at = now()`, текущей версии возвращается `valid_to = 'infinity'`), затем по атрибутам заявки создаётся новая запись (`OK_NEW`, `resolution = planned_cancelled`). Если planned-версия уже стала `current` и держит запрошенный ключ, заявка закрывается как `resolution = already_active`, лог получает `OK_EXISTING` с golden key существующей записи, дубль не создаётся; если ключ уже свободен — создаётся запись (`resolution = key_free`). `reactivate` и `replace-key` применимы только к `archived_key` и для `planned_key` возвращают 409. Отклонение и принятие выполняются в одной транзакции с изменением записи, логом и outbox. Миграция V18 добавляет `create_pending_request.conflict_type`.
+
 ## Скоуп MVP (итерация 1)
 
 1. Метамодель: создание справочника и атрибутов через API; генерация индексов и view из метамодели.

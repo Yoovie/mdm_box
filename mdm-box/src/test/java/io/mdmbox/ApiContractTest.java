@@ -231,7 +231,7 @@ class ApiContractTest {
         when(metamodelRepository.attributesOf(5L)).thenReturn(List.of());
         UUID id = UUID.randomUUID();
         PendingRequestRow pending = new PendingRequestRow(id, "erp", "req-1", "legal_entity",
-                "{\"inn\":\"7707083893\"}", "LE-000001", "inn", "pending", null, null,
+                "{\"inn\":\"7707083893\"}", "LE-000001", "inn", "archived_key", "pending", null, null,
                 null, null, now, null);
         when(steward.list("pending", 100)).thenReturn(List.of(pending));
 
@@ -241,12 +241,13 @@ class ApiContractTest {
                 .andExpect(jsonPath("$[0].request_id").value("req-1"))
                 .andExpect(jsonPath("$[0].matched_golden_key").value("LE-000001"))
                 .andExpect(jsonPath("$[0].matched_attribute_code").value("inn"))
+                .andExpect(jsonPath("$[0].conflict_type").value("archived_key"))
                 .andExpect(jsonPath("$[0].attributes").value("{\"inn\":\"7707083893\"}"))
                 .andExpect(jsonPath("$[0].created_at").exists())
                 .andExpect(jsonPath("$[0].sourceRequestId").doesNotExist());
 
         PendingRequestRow resolved = new PendingRequestRow(id, "erp", "req-1", "legal_entity",
-                "{\"inn\":\"7707083893\"}", "LE-000001", "inn", "resolved", "reactivated",
+                "{\"inn\":\"7707083893\"}", "LE-000001", "inn", "archived_key", "resolved", "reactivated",
                 "LE-000001", "steward", "подтверждено", now, now);
         when(steward.reactivate(id, "steward", "подтверждено")).thenReturn(resolved);
         stewardMvc.perform(post("/api/steward/pending-requests/" + id + "/reactivate")
@@ -257,7 +258,7 @@ class ApiContractTest {
                 .andExpect(jsonPath("$.result_golden_key").value("LE-000001"));
 
         PendingRequestRow replaced = new PendingRequestRow(id, "erp", "req-1", "legal_entity",
-                "{\"inn\":\"7707083893\"}", "LE-000001", "inn", "resolved", "key_replaced",
+                "{\"inn\":\"7707083893\"}", "LE-000001", "inn", "archived_key", "resolved", "key_replaced",
                 "LE-000002", "steward", "ключ ошибочный", now, now);
         when(steward.replaceKey(id, "steward", "ключ ошибочный", "7707083894"))
                 .thenReturn(replaced);
@@ -267,6 +268,18 @@ class ApiContractTest {
                                 + "\"new_value\":\"7707083894\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.resolution").value("key_replaced"))
+                .andExpect(jsonPath("$.result_golden_key").value("LE-000002"));
+
+        PendingRequestRow planned = new PendingRequestRow(id, "erp", "req-1", "legal_entity",
+                "{\"inn\":\"7707083893\"}", "LE-000001", "inn", "planned_key", "resolved",
+                "planned_cancelled", "LE-000002", "steward", "отмена плана", now, now);
+        when(steward.cancelPlannedAcceptCreate(id, "steward", "отмена плана")).thenReturn(planned);
+        stewardMvc.perform(post("/api/steward/pending-requests/" + id + "/cancel-planned-accept-create")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"author\":\"steward\",\"reason\":\"отмена плана\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.conflict_type").value("planned_key"))
+                .andExpect(jsonPath("$.resolution").value("planned_cancelled"))
                 .andExpect(jsonPath("$.result_golden_key").value("LE-000002"));
     }
 

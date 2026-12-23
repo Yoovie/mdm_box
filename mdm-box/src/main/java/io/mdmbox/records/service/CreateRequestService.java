@@ -147,12 +147,21 @@ public class CreateRequestService {
             var holders = records.findLiveKeyHolders(entity.id(), attr.code(), candidate.toString());
             if (!holders.isEmpty()) {
                 RecordRepository.KeyHolder holder = holders.get(0);
-                throw ApiException.conflict(holder.current()
-                        ? "значение атрибута " + attributeLabel(attr) + " уже используется записью "
-                                + holder.goldenKey() + holderStatus(holder) + "; извините"
-                        : "значение атрибута " + attributeLabel(attr)
-                                + " уже зарезервировано записью " + holder.goldenKey()
-                                + " (будущая версия); извините");
+                if (holder.current()) {
+                    throw ApiException.conflict("значение атрибута " + attributeLabel(attr)
+                            + " уже используется записью " + holder.goldenKey()
+                            + holderStatus(holder) + "; извините");
+                }
+                String message = "значение атрибута " + attributeLabel(attr)
+                        + " зарезервировано planned-версией записи " + holder.goldenKey()
+                        + "; запрос передан data steward";
+                if (!logResults) {
+                    throw ApiException.conflict(message);
+                }
+                enqueuePending(request, attributes, attr.code(), holder.goldenKey(), "planned_key");
+                List<String> pendingErrors = List.of(message);
+                logResult(request, "PENDING", null, pendingErrors);
+                return new CreateResponse("PENDING", null, pendingErrors);
             }
         }
         for (AttributeRow attr : matchAttributes) {
@@ -172,7 +181,7 @@ public class CreateRequestService {
                 if (!logResults) {
                     throw ApiException.conflict(message);
                 }
-                enqueuePending(request, attributes, attr.code(), holder.goldenKey());
+                enqueuePending(request, attributes, attr.code(), holder.goldenKey(), "archived_key");
                 List<String> pendingErrors = List.of(message);
                 logResult(request, "PENDING", null, pendingErrors);
                 return new CreateResponse("PENDING", null, pendingErrors);
@@ -221,18 +230,19 @@ public class CreateRequestService {
     }
 
     private void enqueuePending(CreateRequest request, Map<String, Object> attributes,
-                                String attributeCode, String goldenKey) {
+                                String attributeCode, String goldenKey, String conflictType) {
         try {
             jdbc.update(
                     """
                     INSERT INTO create_pending_request (request_source_system, request_id,
                                                         entity_code, attributes,
-                                                        matched_golden_key, matched_attribute_code)
-                    VALUES (?, ?, ?, ?::jsonb, ?, ?)
+                                                        matched_golden_key, matched_attribute_code,
+                                                        conflict_type)
+                    VALUES (?, ?, ?, ?::jsonb, ?, ?, ?)
                     ON CONFLICT (request_source_system, request_id, entity_code) DO NOTHING
                     """,
                     request.request_source_system(), request.request_id(), request.entity_code(),
-                    toJson(attributes), goldenKey, attributeCode);
+                    toJson(attributes), goldenKey, attributeCode, conflictType);
         } catch (Exception e) {
             throw new ApiException("не удалось поставить запрос в очередь data steward: "
                     + e.getMessage());

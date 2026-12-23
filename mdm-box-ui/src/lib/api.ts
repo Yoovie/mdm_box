@@ -167,6 +167,7 @@ export interface PendingRequest {
   attributes: string
   matched_golden_key: string
   matched_attribute_code: string
+  conflict_type: 'archived_key' | 'planned_key'
   status: 'pending' | 'resolved' | 'rejected'
   resolution: string | null
   result_golden_key: string | null
@@ -366,6 +367,8 @@ export const api = {
     request<PendingRequest>(`/api/steward/pending-requests/${encodeURIComponent(id)}/reactivate`, json('POST', body)),
   replacePendingKey: (id: string, body: { author: string; reason: string; new_value: unknown }) =>
     request<PendingRequest>(`/api/steward/pending-requests/${encodeURIComponent(id)}/replace-key`, json('POST', body)),
+  cancelPlannedAcceptCreate: (id: string, body: { author: string; reason: string }) =>
+    request<PendingRequest>(`/api/steward/pending-requests/${encodeURIComponent(id)}/cancel-planned-accept-create`, json('POST', body)),
   rejectPending: (id: string, body: { author: string; reason: string }) =>
     request<PendingRequest>(`/api/steward/pending-requests/${encodeURIComponent(id)}/reject`, json('POST', body)),
   updateRecord: (entity: string, key: string, body: UpdateInput) =>

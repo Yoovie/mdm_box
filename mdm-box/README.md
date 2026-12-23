@@ -165,11 +165,12 @@ published-схеме, отклоняются с ошибкой `неизвест
 несколькими `ref_targets` поддерживаются. Публикация версии сущности отклоняется с 422,
 если `ref_targets` пуст или содержит несуществующую сущность.
 
-Если match-ключ запроса принадлежит **архивной** записи, запись не создаётся и не
-возвращается `OK_EXISTING`: create-request получает `202` с `result = PENDING`
-(`golden_key = null`, пояснение в `errors`), а заявка попадает в `create_pending_request`.
-Повтор с тем же `request_id` возвращает сохранённый `PENDING` без дубля заявки.
-Data steward разбирает очередь:
+Если match-ключ запроса принадлежит **архивной** записи или значение ключевого
+атрибута (`match_key` или `unique_per_entity`) зарезервировано planned-версией активной
+записи, новая запись не создаётся: create-request получает `202` с `result = PENDING`
+(`golden_key = null`, пояснение в `errors`), а заявка попадает в `create_pending_request`
+с `conflict_type = archived_key | planned_key`. Повтор с тем же `request_id` возвращает
+сохранённый `PENDING` без дубля заявки. Data steward разбирает очередь:
 
 ```bash
 # pending | resolved | rejected (по умолчанию pending), limit 1..200
@@ -182,6 +183,11 @@ curl -X POST localhost:8080/api/steward/pending-requests/<id>/reactivate \
 curl -X POST localhost:8080/api/steward/pending-requests/<id>/replace-key \
   -H 'Content-Type: application/json' \
   -d '{"author":"steward","reason":"ключ принадлежал ошибочно","new_value":"7707083894"}'
+# Отменить planned-версию и создать запись по заявке planned_key
+# (resolution = planned_cancelled, лог -> OK_NEW)
+curl -X POST localhost:8080/api/steward/pending-requests/<id>/cancel-planned-accept-create \
+  -H 'Content-Type: application/json' \
+  -d '{"author":"steward","reason":"отменяем planned-версию"}'
 # Отклонить заявку: лог -> REJECTED с причиной
 curl -X POST localhost:8080/api/steward/pending-requests/<id>/reject \
   -H 'Content-Type: application/json' \
@@ -190,11 +196,16 @@ curl -X POST localhost:8080/api/steward/pending-requests/<id>/reject \
 
 `author` и `reason` обязательны. В HTTP-ответах очередь маскирует `attributes` по текущей
 published-схеме сущности; в `create_pending_request.attributes` сохраняется полный JSON для
-последующих решений стюарда. `replace-key` создаёт новую версию архивной записи
-(старая `current → expired`, запись остаётся `archived`, событие `Updated`), затем
-создаёт новую активную запись по исходным атрибутам заявки (`Created`). Повторное
-решение по уже обработанной заявке возвращает 409. `unique_per_entity` действует
-только на активные записи: архивная запись не мешает создать новую с тем же
+последующих решений стюарда. `reactivate` и `replace-key` относятся только к
+`conflict_type = archived_key` (для `planned_key` возвращают 409). `replace-key` создаёт
+новую версию архивной записи (старая `current → expired`, запись остаётся `archived`,
+событие `Updated`), затем создаёт новую активную запись по исходным атрибутам заявки
+(`Created`). Для `planned_key` действие `cancel-planned-accept-create` отменяет
+planned-версию записи (`status = cancelled`, `cancelled_at = now()`, текущей версии
+возвращается `valid_to = infinity`), затем создаёт новую запись по заявке; если planned-версия
+уже успела стать `current`, заявка закрывается как `already_active` с `OK_EXISTING` без
+дубля. Повторное решение по уже обработанной заявке возвращает 409. `unique_per_entity`
+действует только на активные записи: архивная запись не мешает создать новую с тем же
 значением (если атрибут не является match-ключом), а при реактивации конфликт с
 активной записью отклоняется с 409.
 
@@ -211,7 +222,7 @@ curl -X POST localhost:8080/api/records/import/csv \
 и не откатывает остальные строки и уже поставленные `PENDING`-заявки (ADR-034).
 Отчёт содержит счётчики `total`, `succeeded`, `pending`, `rejected`, `failed` и построчные
 результаты `OK_NEW / OK_EXISTING / PENDING / REJECTED / ERROR`; `PENDING` не входит в
-`succeeded` и означает, что match-ключ принадлежит архивной записи и передан стюарду.
+`succeeded` и означает, что ключ принадлежит архивной записи или planned-версии и передан стюарду.
 
 Готовые примеры для всех сущностей контент-пака — в `examples/csv/`:
 `legal_entity.csv`, `person.csv`, `product.csv`, `outlet.csv`, `client.csv`,
