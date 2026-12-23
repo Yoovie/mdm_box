@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -19,7 +20,6 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import io.mdmbox.common.ApiException;
@@ -33,10 +33,11 @@ import io.mdmbox.records.store.RecordRepository.RecordRow;
 /**
  * Массовое обновление записей через CSV.
  *
- * Отличие от импорта-создания: строка адресует запись колонкой golden_key,
- * меняются только колонки из файла (остальные берутся из текущей версии),
- * каждая строка пишет новую версию с автором и причиной. Повтор файла
- * идемпотентен через record_change_request_log: версия не создаётся второй раз.
+ * Отличие от импорта-создания: строка адресует запись колонкой golden_key
+ * и содержит полный снапшот всех published-атрибутов (PUT-семантика).
+ * Пустая ячейка означает отсутствие атрибута; каждая строка пишет новую версию
+ * с автором и причиной. Повтор файла идемпотентен через
+ * record_change_request_log: версия не создаётся второй раз.
  */
 @Service
 public class CsvUpdateService {
@@ -50,7 +51,6 @@ public class CsvUpdateService {
     private static final String OPERATION = "UPDATE";
     private static final String KEY_COLUMN = "golden_key";
 
-    private final ObjectMapper mapper;
     private final CsvValues values;
     private final CsvRequestLog requestLog;
     private final MetamodelRepository metamodel;
@@ -61,7 +61,6 @@ public class CsvUpdateService {
     public CsvUpdateService(ObjectMapper mapper, JdbcTemplate jdbc, MetamodelRepository metamodel,
                             RecordRepository records, UpdateRecordService updateRecords,
                             PlatformTransactionManager transactionManager) {
-        this.mapper = mapper;
         this.values = new CsvValues(mapper);
         this.requestLog = new CsvRequestLog(jdbc, mapper);
         this.metamodel = metamodel;
@@ -98,7 +97,7 @@ public class CsvUpdateService {
             if (header == null) {
                 throw new ApiException("CSV без заголовка");
             }
-            int keyIndex = keyIndex(header);
+            int keyIndex = keyIndex(header, schema.keySet());
             List<String> row;
             int rowNumber = 0;
             while ((row = parser.readRow()) != null) {
@@ -180,18 +179,9 @@ public class CsvUpdateService {
                     List.of("у записи нет текущей версии: " + goldenKey));
         }
 
-        Map<String, Object> merged;
-        try {
-            merged = new LinkedHashMap<>(mapper.readValue(current.value(),
-                    new TypeReference<Map<String, Object>>() {}));
-        } catch (Exception e) {
-            throw new IllegalStateException("битый снапшот текущей версии " + goldenKey, e);
-        }
-        merged.putAll(attributes);
-
         try {
             var response = updateRecords.apply(entity.code(), goldenKey, new UpdateRequest(
-                    current.version(), requestSourceSystem, requestId, author, changeReason, null, merged));
+                    current.version(), requestSourceSystem, requestId, author, changeReason, null, attributes));
             requestLog.log(OPERATION, requestSourceSystem, requestId, entity.code(), goldenKey,
                     "OK_UPDATED", response.record_version(), null);
             return new CsvUpdateRowResult(rowNumber, requestId, "OK_UPDATED",
@@ -210,13 +200,26 @@ public class CsvUpdateService {
                 goldenKey.isEmpty() ? null : goldenKey, null, errors);
     }
 
-    private int keyIndex(List<String> header) {
+    private int keyIndex(List<String> header, Set<String> attributeCodes) {
         validateHeader(header);
-        int index = header.indexOf(KEY_COLUMN);
-        if (index < 0) {
+        Set<String> columns = new HashSet<>(header);
+        if (!columns.contains(KEY_COLUMN)) {
             throw new ApiException("в заголовке CSV нужна колонка " + KEY_COLUMN);
         }
-        return index;
+        Set<String> missing = new TreeSet<>(attributeCodes);
+        missing.removeAll(columns);
+        if (!missing.isEmpty()) {
+            throw new ApiException("в заголовке CSV не хватает колонок атрибутов: "
+                    + String.join(", ", missing));
+        }
+        Set<String> unknown = new TreeSet<>(columns);
+        unknown.remove(KEY_COLUMN);
+        unknown.removeAll(attributeCodes);
+        if (!unknown.isEmpty()) {
+            throw new ApiException("неизвестные колонки в заголовке CSV: "
+                    + String.join(", ", unknown));
+        }
+        return header.indexOf(KEY_COLUMN);
     }
 
     private void validateHeader(List<String> header) {

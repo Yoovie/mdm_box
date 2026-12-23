@@ -175,6 +175,10 @@ E2E создаёт собственную сущность `ui_vendor_*` и **з
 - CSV create-request: каждая строка выполняется в отдельной транзакции, ошибка
   строки не откатывает соседние строки и `PENDING`-заявки; отчёт содержит
   `total`, `succeeded`, `pending`, `rejected`, `failed` (ADR-034).
+- CSV update (`/api/records/import/csv/updates`) — полная замена записи (PUT):
+  в заголовке `golden_key` и все published-атрибуты, иначе 400; пустая ячейка
+  удаляет необязательный атрибут (обязательный → REJECTED), masked-поля задаются
+  реальными значениями (`***` → REJECTED).
 - DQ (ADR-037): правило создаётся по одному (`POST /api/checks/rules`), дубль — 409.
   `POST /api/checks/runs` и `GET /runs/{id}` возвращают `RunSummary`; failed-запуски
   сохраняются с `error_message` без частичных findings; `GET /runs/{id}/findings`

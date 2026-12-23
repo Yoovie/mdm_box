@@ -944,8 +944,8 @@ class EndToEndTest {
 
         MockMultipartFile updateFile = new MockMultipartFile(
                 "file", "mask-update.csv", "text/csv", """
-                        golden_key,secret
-                        CM-000001,***
+                        golden_key,name,secret
+                        CM-000001,B,***
                         """.getBytes(StandardCharsets.UTF_8));
         var updateReport = csvUpdateService.importCsv(
                 updateFile, "erp", "csv_mask", "steward", "проверка маски");
@@ -1798,10 +1798,10 @@ class EndToEndTest {
                 Map.of("inn", "7801000005", "name_full", "АО Северный ветер")));
 
         String csv = """
-                golden_key,name_full
-                LE-000001,ООО Ромашка Новая
-                LE-000002,АО Северный ветер Новый
-                LE-999999,Нет такой записи
+                golden_key,inn,name_full
+                LE-000001,7707083893,ООО Ромашка Новая
+                LE-000002,7801000005,АО Северный ветер Новый
+                LE-999999,7707083893,Нет такой записи
                 """;
         MockMultipartFile file = new MockMultipartFile(
                 "file", "updates.csv", "text/csv", csv.getBytes(StandardCharsets.UTF_8));
@@ -1836,6 +1836,66 @@ class EndToEndTest {
                 "SELECT COUNT(*) FROM outbox_event WHERE event_type = 'Updated'", Integer.class));
         assertEquals(3, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM record_change_request_log", Integer.class));
+    }
+
+    @Test
+    void csvUpdateIsFullSnapshotWithRequiredHeader() throws Exception {
+        metamodelService.createEntity("csv_full_update", "Полное CSV-обновление", "flat", "CF");
+        metamodelService.addAttribute("csv_full_update", new AttributeSpec(
+                "code", "Код", "string", true, false, false, false, false,
+                null, null, null, null, null));
+        metamodelService.addAttribute("csv_full_update", new AttributeSpec(
+                "note", "Заметка", "string", false, false, false, false, false,
+                null, null, null, null, null));
+        metamodelService.publish("csv_full_update");
+        createRequestService.handle(new CreateRequest(
+                "erp", "cf-seed", "csv_full_update", Map.of("code", "C1", "note", "Было")));
+
+        MockMultipartFile clearNote = new MockMultipartFile(
+                "file", "full-clear.csv", "text/csv", """
+                        golden_key,code,note
+                        CF-000001,C1,
+                        """.getBytes(StandardCharsets.UTF_8));
+        var cleared = csvUpdateService.importCsv(
+                clearNote, "erp", "csv_full_update", "steward", "очистка заметки");
+        assertEquals(1, cleared.succeeded());
+        var record = records.findByGoldenKey(
+                jdbc.queryForObject("SELECT id FROM entity WHERE code = 'csv_full_update'", Long.class),
+                "CF-000001").orElseThrow();
+        JsonNode value = mapper.readTree(records.findCurrentVersion(record).orElseThrow().value());
+        assertEquals(2, records.findCurrentVersion(record).orElseThrow().version());
+        assertEquals("C1", value.get("code").asText());
+        assertFalse(value.has("note"));
+
+        MockMultipartFile missingRequired = new MockMultipartFile(
+                "file", "full-missing-required.csv", "text/csv", """
+                        golden_key,code,note
+                        CF-000001,,
+                        """.getBytes(StandardCharsets.UTF_8));
+        var rejected = csvUpdateService.importCsv(
+                missingRequired, "erp", "csv_full_update", "steward", "пустой обязательный");
+        assertEquals(1, rejected.rejected());
+        assertEquals("REJECTED", rejected.rows().get(0).result());
+        assertEquals(2, records.findCurrentVersion(record).orElseThrow().version());
+
+        MockMultipartFile missingColumn = new MockMultipartFile(
+                "file", "full-missing-column.csv", "text/csv", """
+                        golden_key,code
+                        CF-000001,C1
+                        """.getBytes(StandardCharsets.UTF_8));
+        var missingError = assertThrows(ApiException.class, () -> csvUpdateService.importCsv(
+                missingColumn, "erp", "csv_full_update", "steward", "нет колонки note"));
+        assertTrue(missingError.getMessage().contains("не хватает колонок атрибутов: note"));
+
+        MockMultipartFile unknownColumn = new MockMultipartFile(
+                "file", "full-unknown-column.csv", "text/csv", """
+                        golden_key,code,note,extra
+                        CF-000001,C1,,
+                        """.getBytes(StandardCharsets.UTF_8));
+        var unknownError = assertThrows(ApiException.class, () -> csvUpdateService.importCsv(
+                unknownColumn, "erp", "csv_full_update", "steward", "лишняя колонка"));
+        assertTrue(unknownError.getMessage().contains("неизвестные колонки в заголовке CSV: extra"));
+        assertEquals(2, records.findCurrentVersion(record).orElseThrow().version());
     }
 
     @Test

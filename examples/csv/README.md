@@ -12,7 +12,7 @@
 | `product.csv` | `product` (PR) | 60 | Создание. Уникальные `sku` и `gtin` |
 | `outlet.csv` | `outlet` (OT) | 60 | Создание. В текущей схеме у `outlet` только обязательный `name` |
 | `product_variant.csv` | `product_variant` (PRV) | 60 | Создание. `product` — `ref` на `PR-000001…PR-000060`; импортировать **после** `product.csv` |
-| `legal_entity_updates.csv` | `legal_entity` | 60 | Массовое обновление (`golden_key`, `name_full`, `opf`) для `LE-000001…LE-000060` |
+| `legal_entity_updates.csv` | `legal_entity` | 60 | Полное обновление всех published-атрибутов (`golden_key` + все 8 атрибутов) для `LE-000001…LE-000060` |
 | `legal_entity_deactivations.csv` | `legal_entity` | 60 | Массовая архивация (`golden_key`) для `LE-000001…LE-000060` |
 
 ## Состав колонок
@@ -36,7 +36,7 @@
 - **`outlet.csv`**: `name`.
 - **`product_variant.csv`**: `name, product`. `product` — golden key записи
   `product` (префикс `PR`), существование цели проверяется при импорте.
-- **`legal_entity_updates.csv`**: `golden_key, name_full, opf`.
+- **`legal_entity_updates.csv`**: `golden_key, contact, inn, kpp, legal_address, name_full, ogrn, opf, phones` — полный снапшот записи; отсутствующая колонка даёт 400, пустая необязательная ячейка очищает атрибут.
 - **`legal_entity_deactivations.csv`**: `golden_key`.
 
 ## Порядок импорта
@@ -78,7 +78,7 @@ curl -X POST localhost:8080/api/records/import/csv/deactivations \
 ## Формат CSV
 
 - UTF-8, разделитель — запятая, первая строка — коды атрибутов.
-- Пустая ячейка = атрибут не передан (для `update` — «не менять»).
+- Пустая ячейка = атрибут не передан; для полного `update` необязательный атрибут удаляется, обязательный даёт `REJECTED`.
 - JSON-значения и поля с запятыми оборачиваются в двойные кавычки, внутренние
   кавычки удваиваются: `"{""country"":""RU"",""city"":""Москва""}"`.
 - Множественные атрибуты (`contact`, `phones`) — JSON-массив в одной ячейке:
@@ -96,7 +96,7 @@ curl -X POST localhost:8080/api/records/import/csv/deactivations \
 - `source_request_id = имя_файла:номер_строки:<хэш строки>`, поэтому повторная загрузка того же
   файла возвращает прежний результат (`OK_EXISTING`/`OK_UPDATED`/`OK_ARCHIVED`), а
   исправленная строка с тем же именем файла получает новый ID и обрабатывается заново.
-- Обновление (`updates`) меняет только колонки из файла и создаёт новую версию;
+- Обновление (`updates`) заменяет запись целиком: в заголовке нужны `golden_key` и все published-атрибуты, masked-поля задаются реальными значениями (не `***`), и создаёт новую версию;
   архивация (`deactivations`) переводит `active → archived` без новой версии.
   Повтор файла идемпотентен; чтобы применить те же правки ещё раз, измените
   `source_system` или имя файла.
