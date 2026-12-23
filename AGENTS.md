@@ -180,6 +180,9 @@ E2E создаёт собственную сущность `ui_vendor_*` и **з
   сохраняются с `error_message` без частичных findings; `GET /runs/{id}/findings`
   — keyset-пагинация (`limit` по умолчанию 100, cap 500). `ref_exists` использует
   `ref_targets` из версии метамодели записи. `RunSummary.errors` — число error-findings.
+  DQ `unique` проверяет только активные записи (`record.status = active`), архивные и
+  `merged_away` не участвуют даже при `include_archived=true` (остальные правила
+  проверяют архивные при `include_archived=true`).
   Публикация новой версии метамодели создаёт `steward_task` (`dq_rule_review`) для
   затронутых активных DQ-правил и возвращает `dq_tasks_created`; решения стюарда —
   `/api/steward/tasks` (`resolve`/`reject`, автор и причина обязательны).

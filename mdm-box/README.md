@@ -441,7 +441,7 @@ curl 'localhost:8080/api/outbox?entity=legal_entity&limit=100'
 - `regex` — строка соответствует шаблону;
 - `length` — длина строки в диапазоне `min`/`max`;
 - `range` — число в диапазоне `min`/`max`;
-- `unique` — значение не повторяется среди проверяемых записей;
+- `unique` — значение не повторяется среди активных записей (`record.status = active`); архивные и `merged_away` в проверке уникальности не участвуют даже при `include_archived=true`;
 - `ref_exists` — golden key ссылки существует (архивная цель допустима);
 - `freshness` — запись обновлялась не позже `max_days` дней.
 

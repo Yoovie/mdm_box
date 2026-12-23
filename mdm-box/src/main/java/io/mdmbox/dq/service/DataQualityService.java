@@ -330,6 +330,9 @@ public class DataQualityService {
                     .collect(Collectors.toMap(AttributeRow::code, a -> a, (a, b) -> a));
             for (RuleRuntime runtime : runtimes) {
                 RuleRow rule = runtime.rule();
+                if ("unique".equals(rule.ruleType()) && !"active".equals(record.status())) {
+                    continue;
+                }
                 String attribute = rule.attributeCode();
                 if ("freshness".equals(rule.ruleType())) {
                     evaluateFreshness(runtime, record, findings);

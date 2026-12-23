@@ -2018,6 +2018,47 @@ class EndToEndTest {
     }
 
     @Test
+    void dataQualityUniqueChecksOnlyActiveRecords() {
+        metamodelService.createEntity("dq_active_unique", "DQ активная уникальность", "flat", "DU");
+        metamodelService.addAttribute("dq_active_unique", new AttributeSpec(
+                "code", "Код", "string", false, false, false, false, false,
+                null, null, null, null, null));
+        metamodelService.publish("dq_active_unique");
+        createRequestService.handle(new CreateRequest(
+                "erp", "du-1", "dq_active_unique", Map.of("code", "X")));
+        createRequestService.handle(new CreateRequest(
+                "erp", "du-2", "dq_active_unique", Map.of("code", "X")));
+        dataQualityService.createRule(new RuleRequest("du_code_unique", "Уникальный код",
+                "dq_active_unique", "code", "unique", "error", Map.of(), null, null));
+
+        var activeRun = dataQualityService.run(new RunRequest("dq_active_unique", false));
+        assertEquals(2, activeRun.recordsChecked());
+        assertEquals(1, activeRun.findings());
+        var finding = dataQualityService.findings(activeRun.id(), 100, null).items().get(0);
+        assertEquals("du_code_unique", finding.ruleCode());
+        assertTrue(finding.message().contains("DU-000001"));
+        assertTrue(finding.message().contains("DU-000002"));
+
+        transactions.executeWithoutResult(status -> deactivationService.handle(
+                "dq_active_unique", "DU-000002",
+                new DeactivationService.DeactivateRequest("erp", "du-arch-2", "steward", "архив")));
+        var withoutArchived = dataQualityService.run(new RunRequest("dq_active_unique", false));
+        assertEquals(1, withoutArchived.recordsChecked());
+        assertEquals(0, withoutArchived.findings());
+        var withArchived = dataQualityService.run(new RunRequest("dq_active_unique", true));
+        assertEquals(2, withArchived.recordsChecked());
+        assertEquals(0, withArchived.findings());
+
+        transactions.executeWithoutResult(status -> deactivationService.handle(
+                "dq_active_unique", "DU-000001",
+                new DeactivationService.DeactivateRequest("erp", "du-arch-1", "steward", "архив")));
+        var allArchived = dataQualityService.run(new RunRequest("dq_active_unique", true));
+        assertEquals(2, allArchived.recordsChecked());
+        assertEquals(0, allArchived.findings());
+        assertEquals("completed", allArchived.status());
+    }
+
+    @Test
     void dataQualityChecksRefTargets() {
         createRequestService.handle(new CreateRequest(
                 "erp", "dq-ref-1", "legal_entity",
