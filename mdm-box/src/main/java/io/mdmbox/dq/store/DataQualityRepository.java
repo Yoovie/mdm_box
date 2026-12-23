@@ -93,6 +93,19 @@ public class DataQualityRepository {
                 "INSERT INTO dq_run (entity_code) VALUES (?) RETURNING id", UUID.class, entityCode);
     }
 
+    /** Помечает зависшие запуски, оставшиеся в running после падения/перезапуска сервиса. */
+    public int failRunningRuns(String errorMessage) {
+        return jdbc.update(
+                """
+                UPDATE dq_run
+                SET status = 'failed',
+                    finished_at = now(),
+                    error_message = ?
+                WHERE status = 'running'
+                """,
+                errorMessage);
+    }
+
     public void finishRun(UUID runId, String status, int recordsChecked, int rulesChecked,
                           int findings, int errors, String errorMessage) {
         jdbc.update("""

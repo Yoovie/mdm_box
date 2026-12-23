@@ -17,7 +17,11 @@ import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 import java.util.stream.Collectors;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -78,6 +82,10 @@ public class DataQualityService {
     private static final Pattern CODE = Pattern.compile("^[A-Za-z][A-Za-z0-9_]{1,62}$");
     private static final int PAGE_SIZE = 500;
 
+    private static final Logger log = LoggerFactory.getLogger(DataQualityService.class);
+    private static final String INTERRUPTED_RUN_MESSAGE =
+            "запуск прерван перезапуском сервиса";
+
     private final ObjectMapper mapper;
     private final DataQualityRepository repository;
     private final MetamodelRepository metamodel;
@@ -99,6 +107,15 @@ public class DataQualityService {
         this.transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         this.maxRecords = Math.max(1, maxRecords);
         this.maxFindings = Math.max(1, maxFindings);
+    }
+
+    /** При старте сервиса незавершённые running-запуски не могут продолжиться. */
+    @EventListener(ApplicationReadyEvent.class)
+    public void failInterruptedRunsOnStartup() {
+        int failed = repository.failRunningRuns(INTERRUPTED_RUN_MESSAGE);
+        if (failed > 0) {
+            log.warn("Помечено {} прерванных DQ-запусков как failed", failed);
+        }
     }
 
     // ------------------------------------------------------------------

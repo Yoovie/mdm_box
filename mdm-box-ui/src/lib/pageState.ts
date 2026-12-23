@@ -6,7 +6,7 @@ import { useEffect, useState, type Dispatch, type SetStateAction } from 'react'
  * чтобы несериализуемые значения (например, выбранный File) жили до перезагрузки страницы.
  * Ключи версионированы: при несовместимом изменении формы поднимите STATE_VERSION.
  */
-const STATE_VERSION = 'v1'
+const STATE_VERSION = 'v2'
 const PREFIX = `mdm-box-ui:page-state:${STATE_VERSION}:`
 
 const memory = new Map<string, unknown>()

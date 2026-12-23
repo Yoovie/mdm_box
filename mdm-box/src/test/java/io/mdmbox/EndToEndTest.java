@@ -2179,6 +2179,37 @@ class EndToEndTest {
     }
 
     @Test
+    void dataQualityStartupMarksStaleRunningRunsAsFailed() {
+        UUID runningId = UUID.randomUUID();
+        UUID completedId = UUID.randomUUID();
+        UUID failedId = UUID.randomUUID();
+        jdbc.update("INSERT INTO dq_run (id, entity_code, status) VALUES (?, null, 'running')",
+                runningId);
+        jdbc.update("""
+                INSERT INTO dq_run (id, entity_code, status, finished_at, findings)
+                VALUES (?, null, 'completed', now(), 0)
+                """, completedId);
+        jdbc.update("""
+                INSERT INTO dq_run (id, entity_code, status, finished_at, error_message)
+                VALUES (?, null, 'failed', now(), 'была ошибка')
+                """, failedId);
+
+        dataQualityService.failInterruptedRunsOnStartup();
+
+        var running = jdbc.queryForMap("SELECT * FROM dq_run WHERE id = ?", runningId);
+        assertEquals("failed", running.get("status"));
+        assertNotNull(running.get("finished_at"));
+        assertTrue(running.get("error_message").toString().contains("перезапуском сервиса"));
+        assertEquals("completed", jdbc.queryForObject(
+                "SELECT status FROM dq_run WHERE id = ?", String.class, completedId));
+        assertEquals("failed", jdbc.queryForObject(
+                "SELECT status FROM dq_run WHERE id = ?", String.class, failedId));
+        assertEquals("была ошибка", jdbc.queryForObject(
+                "SELECT error_message FROM dq_run WHERE id = ?", String.class, failedId));
+        assertEquals(0, dataQualityService.findings(runningId, 100, null).items().size());
+    }
+
+    @Test
     void dataQualityFailedRunIsPersistedWithoutPartialFindings() {
         createRequestService.handle(new CreateRequest(
                 "erp", "dq-fail-1", "legal_entity",
